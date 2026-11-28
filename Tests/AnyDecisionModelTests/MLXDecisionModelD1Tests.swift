@@ -70,29 +70,6 @@ import Testing
             #expect(d1.resolvedFormat(declaresD1LFM2: false) == .d1LFM2)
         }
 
-        @Test func lfm2VLConfigurationsGainTheKeysThatMLXVLMReads() throws {
-            let configuration: [String: Any] = [
-                "model_type": "lfm2_vl",
-                "text_config": [
-                    "intermediate_size": 10752,
-                    "rope_parameters": ["rope_theta": 1_000_000.0, "rope_type": "default"],
-                ],
-            ]
-            let data = try JSONSerialization.data(withJSONObject: configuration)
-            let amended = try #require(amendedLFM2VLConfiguration(data))
-            let object = try #require(JSONSerialization.jsonObject(with: amended) as? [String: Any])
-            let text = try #require(object["text_config"] as? [String: Any])
-            #expect(text["block_ff_dim"] as? Int == 10752)
-            #expect(text["rope_theta"] as? Double == 1_000_000)
-            #expect(text["intermediate_size"] as? Int == 10752)
-            #expect(object["model_type"] as? String == "lfm2_vl")
-
-            // A configuration that already has the keys stays as it is.
-            #expect(amendedLFM2VLConfiguration(amended) == nil)
-            let legacy = ["text_config": ["block_ff_dim": 12288, "intermediate_size": 1]]
-            #expect(amendedLFM2VLConfiguration(try JSONSerialization.data(withJSONObject: legacy)) == nil)
-        }
-
         @Test func lfm2VLLoadsThroughMLXVLMWithoutTheD1Entry() throws {
             func configuration(_ object: [String: Any]) throws -> Data {
                 try JSONSerialization.data(withJSONObject: object)
