@@ -338,9 +338,8 @@ import Foundation
                                 progressHandler: { _ in }
                             )
                         }
-                        container = try await loadLFM2VL(
+                        container = try await VLMModelFactory.shared.loadContainer(
                             from: modelDirectory!,
-                            configuration: configuration,
                             using: tokenizerLoader
                         )
                     } else if let directory {
@@ -372,61 +371,6 @@ import Foundation
                 throw DecisionError.modelUnavailable(String(describing: error))
             }
         }
-    }
-
-    /// Loads an LFM2-VL model, such as d1, through MLXVLM.
-    ///
-    /// mlx-swift-lm 3.32.3 reads the MLP width of LFM2-VL's language model from `block_ff_dim` only,
-    /// and LFM2.5-VL checkpoints such as d1 give it as `intermediate_size`.
-    /// When ``amendedLFM2VLConfiguration(_:)`` changes the configuration,
-    /// the model loads from a directory that links to every other file
-    /// and holds the amended `config.json`.
-    ///
-    /// This is a workaround.
-    /// [ml-explore/mlx-swift-lm#695](https://github.com/ml-explore/mlx-swift-lm/pull/695),
-    /// merged on 2026-10-16, reads `intermediate_size`,
-    /// but mlx-swift-lm 3.32.3 doesn't include it.
-    /// Remove this workaround and ``amendedLFM2VLConfiguration(_:)``
-    /// once the package requires a release with that fix.
-    private func loadLFM2VL(
-        from directory: URL,
-        configuration: Data,
-        using tokenizerLoader: any TokenizerLoader
-    ) async throws -> ModelContainer {
-        guard let amended = amendedLFM2VLConfiguration(configuration) else {
-            return try await VLMModelFactory.shared.loadContainer(from: directory, using: tokenizerLoader)
-        }
-        let linked = try makeLinkedDirectory(to: directory, excluding: ["config.json"])
-        defer { try? FileManager.default.removeItem(at: linked) }
-        try amended.write(to: linked.appendingPathComponent("config.json"))
-        return try await VLMModelFactory.shared.loadContainer(from: linked, using: tokenizerLoader)
-    }
-
-    /// Returns an LFM2-VL configuration with the text model keys that mlx-swift-lm 3.32.3 reads,
-    /// or `nil` if it already has them.
-    ///
-    /// Transformers 5 writes the MLP width of the text model as `intermediate_size`
-    /// and the rotary base as `rope_parameters.rope_theta`.
-    /// This copies them to `block_ff_dim` and `rope_theta` when those keys are missing.
-    func amendedLFM2VLConfiguration(_ data: Data) -> Data? {
-        guard var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            var text = object["text_config"] as? [String: Any]
-        else { return nil }
-        var changed = false
-        if text["block_ff_dim"] == nil, let width = text["intermediate_size"] {
-            text["block_ff_dim"] = width
-            changed = true
-        }
-        if text["rope_theta"] == nil,
-            let rope = text["rope_parameters"] as? [String: Any],
-            let theta = rope["rope_theta"]
-        {
-            text["rope_theta"] = theta
-            changed = true
-        }
-        guard changed else { return nil }
-        object["text_config"] = text
-        return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
     /// The architecture that decides which mlx-swift-lm library loads a model.
