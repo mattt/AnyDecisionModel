@@ -227,7 +227,7 @@ import Foundation
             // so the backbone loads through MLXLLM explicitly.
             return try await LLMModelFactory.shared.loadContainer(
                 from: backboneDirectory,
-                using: LenientTokenizerLoader()
+                using: #huggingFaceTokenizerLoader()
             )
         }
 
@@ -271,19 +271,6 @@ import Foundation
     }
 
     private let loadCache = ModelCache<any Sendable>()
-
-    /// Loads Hugging Face tokenizers and accepts tokenizer classes that swift-transformers doesn't register.
-    ///
-    /// Decision models are often saved with newer tokenizer class names, such as `Qwen3_5Tokenizer`.
-    /// swift-transformers 1.3 rejects unregistered names in strict mode;
-    /// outside strict mode, it uses its standard BPE tokenizer with the model's `tokenizer.json`,
-    /// as it does for `Qwen2Tokenizer`.
-    private struct LenientTokenizerLoader: TokenizerLoader {
-        func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
-            let upstream = try await AutoTokenizer.from(modelFolder: directory, strict: false)
-            return #adaptHuggingFaceTokenizer(upstream)
-        }
-    }
 
     /// A linear layer that returns its input, so that a backbone returns hidden states.
     private final class HiddenStateProjection: Linear {
