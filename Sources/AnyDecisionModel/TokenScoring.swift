@@ -31,10 +31,10 @@ enum TokenScoring {
         switch question {
         case .binary:
             return binaryLabels
-        case .choice(_, let options):
-            return Array(choiceLabels.prefix(options.count))
-        case .score(_, let levels):
-            return Array(scoreLabels.prefix(levels.count))
+        case .choice(let question):
+            return Array(choiceLabels.prefix(question.options.count))
+        case .score(let question):
+            return Array(scoreLabels.prefix(question.levels.count))
         }
     }
 
@@ -60,12 +60,13 @@ enum TokenScoring {
     static func questionText(_ question: Question, optionOrder: [Int]?) -> String {
         var lines = ["Question: \(question.instructions)"]
         switch question {
-        case .binary(_, let criteria):
-            if let criteria {
+        case .binary(let question):
+            if let criteria = question.criteria {
                 lines.append("Answer yes if: \(criteria.whenTrue)")
                 lines.append("Answer no if: \(criteria.whenFalse)")
             }
-        case .choice(_, let options):
+        case .choice(let question):
+            let options = question.options
             let order = optionOrder ?? Array(options.indices)
             for (position, index) in order.enumerated() {
                 let option = options[index]
@@ -75,9 +76,9 @@ enum TokenScoring {
                 }
                 lines.append(line)
             }
-        case .score(_, let levels):
-            for (index, level) in levels.enumerated() {
-                lines.append("\(index). \(level)")
+        case .score(let question):
+            for (index, level) in question.levels.enumerated() {
+                lines.append("\(index). \(level.text)")
             }
         }
         let labels = labels(for: question)
@@ -180,27 +181,31 @@ enum TokenScoring {
     /// - Parameters:
     ///   - question: The question.
     ///   - probabilities: The probability of each answer, in the question's answer order.
+    ///   For a binary question, the probabilities of "yes" and "no".
     static func answer(for question: Question, probabilities: [Double]) -> Answer {
         switch question {
         case .binary:
-            return .binary(probability: probabilities[0])
-        case .choice(_, let options):
+            return .binary(Binary(probability: probabilities[0], confidence: concentration(probabilities)))
+        case .choice(let question):
+            let options = question.options
             let best = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
-            var byName: [String: Double] = [:]
-            for (option, probability) in zip(options, probabilities) {
-                byName[option.name] = probability
-            }
             return .choice(
-                name: options[best].name,
-                probabilities: byName,
-                confidence: concentration(probabilities)
+                Choice(
+                    value: options[best].name,
+                    distribution: zip(options, probabilities).map {
+                        .init(option: $0.name, probability: $1)
+                    },
+                    confidence: concentration(probabilities)
+                )
             )
-        case .score(_, let levels):
+        case .score(let question):
             return .score(
-                value: expectedLevel(probabilities),
-                probabilities: probabilities,
-                legend: levels,
-                confidence: concentration(probabilities)
+                Score(
+                    value: expectedLevel(probabilities),
+                    probabilities: probabilities,
+                    confidence: concentration(probabilities),
+                    levels: question.levels
+                )
             )
         }
     }

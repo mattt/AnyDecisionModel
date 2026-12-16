@@ -370,12 +370,12 @@ import Testing
     /// A binary answer's codes are false, then true.
     private func codeProbabilities(_ answer: Answer, question: Question) -> [Double] {
         switch (answer, question) {
-        case (.binary(let probability), _):
-            return [1 - probability, probability]
-        case (.choice(_, let probabilities, _), .choice(_, let options)):
-            return options.map { probabilities[$0.name] ?? .nan }
-        case (.score(_, let probabilities, _, _), _):
-            return probabilities
+        case (.binary(let binary), _):
+            return [1 - binary.probability, binary.probability]
+        case (.choice(let choice), .choice(let question)):
+            return question.options.map { choice.probability(of: $0.name) }
+        case (.score(let score), _):
+            return score.probabilities
         default:
             return []
         }

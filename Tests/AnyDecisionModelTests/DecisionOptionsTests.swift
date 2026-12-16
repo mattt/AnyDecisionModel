@@ -32,21 +32,25 @@ struct ThresholdDecisionModel: DecisionModel {
             let answers: [Answer] = request.questions.map { question in
                 switch question {
                 case .binary:
-                    return .binary(probability: probability)
-                case .choice(_, let options):
+                    return .binary(Binary(probability: probability))
+                case .choice(let question):
+                    let options = question.options
                     let share = 1 / Double(options.count)
                     return .choice(
-                        name: options[0].name,
-                        probabilities: Dictionary(uniqueKeysWithValues: options.map { ($0.name, share) }),
-                        confidence: 0
+                        Choice(
+                            value: options[0].name,
+                            distribution: options.map { .init(option: $0.name, probability: share) },
+                            confidence: 0
+                        )
                     )
-                case .score(_, let levels):
-                    let share = 1 / Double(levels.count)
+                case .score(let question):
+                    let count = question.levels.count
                     return .score(
-                        value: Double(levels.count - 1) / 2,
-                        probabilities: Array(repeating: share, count: levels.count),
-                        legend: levels,
-                        confidence: 0
+                        Score(
+                            value: Double(count - 1) / 2,
+                            probabilities: Array(repeating: 1 / Double(count), count: count),
+                            confidence: 0
+                        )
                     )
                 }
             }

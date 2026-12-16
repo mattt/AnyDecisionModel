@@ -146,7 +146,7 @@ enum D1LFM2Prompt {
         encode: (String) -> [Int]
     ) throws -> RenderedQuestion {
         switch question {
-        case .binary(let instructions, let criteria):
+        case .binary(let question):
             let yes = singleTokenIDs(of: yesForms, encode: encode)
             let no = singleTokenIDs(of: noForms, encode: encode)
             guard !yes.isEmpty, !no.isEmpty else {
@@ -155,13 +155,14 @@ enum D1LFM2Prompt {
                     reason: "The tokenizer has no single-token \"yes\" or \"no\"."
                 )
             }
-            var text = instructions
-            if let criteria {
+            var text = question.instructions
+            if let criteria = question.criteria {
                 text += "\nYes: \(criteria.whenTrue)\nNo: \(criteria.whenFalse)"
             }
             return RenderedQuestion(text: text + "\n\nReply with yes or no only.", tokenGroups: [yes, no])
 
-        case .choice(let instructions, let options):
+        case .choice(let question):
+            let options = question.options
             let ordered = (optionOrder ?? Array(options.indices)).map { options[$0] }
             let codes = try aliases(for: ordered.map(\.name), index: index, encode: encode)
             var lines: [String] = []
@@ -174,11 +175,12 @@ enum D1LFM2Prompt {
                 groups.append([alias.token] + spaced.filter { $0 != alias.token })
             }
             let text =
-                "\(instructions)\n\nOptions:\n\(lines.joined(separator: "\n"))\n\n"
+                "\(question.instructions)\n\nOptions:\n\(lines.joined(separator: "\n"))\n\n"
                 + "Reply with the option code only."
             return RenderedQuestion(text: text, tokenGroups: groups)
 
-        case .score(let instructions, let levels):
+        case .score(let question):
+            let levels = question.levels
             var groups: [[Int]] = []
             for level in levels.indices {
                 let ids = singleTokenIDs(of: [String(level)], encode: encode)
@@ -190,9 +192,9 @@ enum D1LFM2Prompt {
                 }
                 groups.append(ids)
             }
-            let legend = levels.enumerated().map { "\($0) \($1)" }.joined(separator: "\n")
+            let legend = levels.enumerated().map { "\($0) \($1.text)" }.joined(separator: "\n")
             let text =
-                "\(instructions)\n\n\(legend)\n\n"
+                "\(question.instructions)\n\n\(legend)\n\n"
                 + "Reply with a single digit 0-\(levels.count - 1) only."
             return RenderedQuestion(text: text, tokenGroups: groups)
         }

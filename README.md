@@ -172,6 +172,22 @@ team.distribution             // Every option with its probability
 
 When the options are known only at run time,
 pass an array of `ChoiceOption` values instead and get a `Choice<String>` back.
+To get other values back, such as `true` and `false`,
+pair each value with the option that the model reads:
+
+```swift
+let refund = try await session.choice(
+    "Should we refund the order?",
+    from: [
+        (value: true, option: ChoiceOption("refund")),
+        (value: false, option: ChoiceOption("decline")),
+    ]
+)
+refund.value  // A Bool
+```
+
+The values must be distinct,
+so a session throws `DecisionError.invalidQuestion` if two are equal.
 
 A choice with fewer than two options decides nothing,
 so a session throws `DecisionError.invalidQuestion` for it
@@ -195,7 +211,11 @@ let response = try await session.decide([
             ChoiceOption("technical", description: "bugs, outages, login problems"),
         ]
     ),
-    .score(instructions: "How frustrated?", levels: ["Calm", "Frustrated", "Very angry"]),
+    .score(
+        instructions: "How frustrated?",
+        levels: ["Calm", ScoreLevel("Angry", description: "threatens to cancel")],
+        id: "anger"
+    ),
 ])
 
 response.answers[1]   // The Answer to the choice question
@@ -205,6 +225,92 @@ response.diagnostics  // Local diagnostics, in the order of the questions
 
 Answers come back in the order of the questions,
 and the position of a question in the batch does not change its result.
+A question can have an `id`.
+A question without one has its position as its identifier,
+as a decimal string such as `"0"`,
+and the identifiers in a batch must be unique,
+so an explicit `id` must not equal the position of a question without one.
+The built-in HTTP backends (System One, Jev, Ollama, and Gemini)
+key questions by position in their requests, not by identifier,
+and the built-in local backends leave identifiers out of their prompts,
+so an identifier does not change an answer from a built-in backend.
+A [custom backend](#custom-backends) receives each question with its identifier.
+A score level can have a description;
+the built-in backends send it to the model as "label: description".
+
+Each case of `Question` and `Answer` holds a structure,
+such as `BinaryQuestion` or `Binary`,
+and later versions can add cases.
+When your package builds with Swift 6.4 or later,
+a `switch` over either enum in your package needs an `@unknown default` case.
+With Swift 6.2, the compiler doesn't require it,
+but a later case would then break the build of your package:
+
+```swift
+for answer in response.answers {
+    switch answer {
+    case .binary(let binary):
+        print(binary.probability, binary.confidence ?? .nan)
+    case .choice(let choice):
+        print(choice.value, choice.distribution)
+    case .score(let score):
+        print(score.value, score.levels[score.mostLikelyLevelIndex].label)
+    @unknown default:
+        break
+    }
+}
+```
+
+A choice answer lists its options in the order of the question,
+and a score answer holds the question's levels.
+`session.binary(_:criteria:)` returns a `Binary`,
+with the probability of "yes" and, if the backend reports one, a confidence.
+A session accepts a binary confidence from -0.01 through 1.01, unchanged.
+A remote binary confidence outside that range fails the whole batch
+with `DecisionError.invalidResponse`,
+and one that isn't a number fails it with the kind `decodingError`,
+even when you call `probability(of:)`.
+
+#### Migrating from version 0.11
+
+Code that builds questions with `.binary(instructions:criteria:)`,
+`.choice(instructions:options:)`, or `.score(instructions:levels:)` compiles unchanged.
+Code that matches the cases of `Question` or `Answer` needs these changes:
+
+- `case .choice(let instructions, let options)` becomes `case .choice(let question)`,
+  with `question.instructions` and `question.options`.
+  The binary and score cases change in the same way.
+- A score question's levels are `ScoreLevel` values.
+  `levels[i]` becomes `levels[i].label`.
+- `case .binary(let probability)` becomes `case .binary(let binary)`,
+  with `binary.probability`.
+- `case .choice(let name, let probabilities, let confidence)` becomes `case .choice(let choice)`,
+  with `choice.value`, `choice.probability(of:)`, and `choice.confidence`.
+- `case .score(let value, let probabilities, let legend, let confidence)`
+  becomes `case .score(let score)`.
+  The `legend` is removed; `score.levels` holds the question's levels.
+- `Score.levels` is `[ScoreLevel]`, so `score.levels[i]` becomes `score.levels[i].label`.
+  A comparison with an array of string literals, such as `score.levels == ["Calm", "Angry"]`,
+  compiles unchanged.
+- A `switch` in another package adds `@unknown default`.
+  A backend can throw `DecisionError.unsupportedQuestion` there.
+- A bare reference to a case name, such as `let make = Question.binary`,
+  now selects the case constructor, of type `(BinaryQuestion) -> Question`,
+  so a later call such as `make("Urgent?", nil)` doesn't compile.
+  Keep the version 0.11 function by its full name,
+  as in `let make = Question.binary(instructions:criteria:)`,
+  or by an explicit function type,
+  as in `let make: (String, BinaryCriteria?) -> Question = Question.binary`.
+  The same applies to `Question.choice` and `Question.score`.
+- A backend that built answers with the old case constructors,
+  such as `.binary(probability: p)` or `.choice(name:probabilities:confidence:)`,
+  builds them with the [public initializers](#custom-backends) instead,
+  as in `.binary(Binary(probability: p))`.
+  A reference such as `Answer.binary(probability:)` has no replacement with the same name;
+  use a closure, as in `let make: (Double) -> Answer = { .binary(Binary(probability: $0)) }`.
+- Version 0.11 ignored a remote binary answer's `confidence`.
+  Now a confidence outside -0.01 through 1.01, or one that isn't a number,
+  fails the whole batch, as an out-of-range choice or score confidence already did.
 
 A model's `capabilities` declare its limits,
 such as the kinds of questions it answers,
@@ -217,7 +323,7 @@ and `capabilities.validate(_:about:)` does the same check without a session.
 
 A session sends a `DecisionOptions` value with each request.
 Pass options to the session's initializer to use them for every request,
-or pass `options:` to `decide`, `probability(of:)`, `choice`, or `score` for one call.
+or pass `options:` to `decide`, `probability(of:)`, `binary`, `choice`, or `score` for one call.
 The options of a call replace the session's options for that call;
 the two values are not merged.
 
@@ -994,11 +1100,10 @@ The model rejects an empty input, including text with only whitespace,
 and an attachment with no data.
 Only Gemini checks the context window and the sizes of files at URLs.
 
-Gemini's probabilities and confidence values are returned unchanged.
+Gemini's probabilities and confidence values are returned unchanged,
+including the confidence value of a binary answer.
 Gemini clamps the probability of a binary answer to 0.01 through 0.99,
 so a binary answer is never 0 or 1.
-Gemini also returns a confidence value for binary answers,
-which the model drops because `Answer.binary` has no confidence value.
 The model does not retry failed requests.
 
 ### Custom backends
@@ -1030,6 +1135,16 @@ struct MyDecisionModel: DecisionModel {
 
 Omit `CustomOptions` if the model has no options of its own.
 
+Build each answer with a public initializer,
+such as `.binary(Binary(probability: 0.92))`,
+`.choice(Choice(value: "billing", distribution: outcomes, confidence: 0.5))`,
+or `.score(Score(value: 1.2, probabilities: [0.1, 0.6, 0.3], confidence: 0.4))`.
+The session orders a choice's outcomes as the question's options
+and fills in a score's levels,
+so the executor can list the outcomes in any order and leave the levels out.
+Add an `@unknown default` case to a `switch` over `request.questions`,
+and throw `DecisionError.unsupportedQuestion` there.
+
 To migrate an executor from version 0.9,
 replace `decide(_ questions: [Question], about state: DecisionState)`
 with `decide(_ request: DecisionRequest)`,
@@ -1056,17 +1171,21 @@ Fit a calibration on data that is separate from the data you evaluate.
 The values above come from one historical fit and are an example,
 not a recommended setting.
 
-Local choice and score answers report confidence as
+Local answers report confidence as
 $1 - H(p) / \log n$,
 the normalized complement of the
 [entropy](https://en.wikipedia.org/wiki/Entropy_(information_theory))
-of the answer probabilities.
+of the answer probabilities,
+with $n = 2$ for the "yes" and "no" of a binary answer.
 This measures how concentrated the distribution is,
 not the probability that the answer is correct.
 The model can be confident and wrong,
 so measure the error rate on your own data before you choose a threshold.
 Jev, other System One servers, and Gemini compute confidence with their own formulas,
 so do not compare confidence values between backends.
+A remote binary answer has a confidence of `nil` if the server sends none or sends `null`.
+A remote binary confidence outside -0.01 through 1.01, or one that isn't a number,
+fails the whole batch.
 
 Each local answer also reports an allowed-answer mass in `DecisionSession.Diagnostics`:
 the share of next-token probability that fell on the answer labels before normalization.

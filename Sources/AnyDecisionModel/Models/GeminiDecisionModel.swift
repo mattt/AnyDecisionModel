@@ -134,7 +134,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
                         questionIndex: index
                     )
                 }
-                return answer.answer
+                return answer.answer.completed(for: questions[index])
             }
             return DecisionSession.Response(
                 modelID: response.model ?? model.modelID,
@@ -276,7 +276,8 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             switch question {
             case .binary:
                 break
-            case .choice(_, let options):
+            case .choice(let question):
+                let options = question.options
                 guard options.count >= 2 else {
                     throw DecisionError.unsupportedQuestion(
                         index: index,
@@ -288,8 +289,8 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
                         throw DecisionError.unsupportedQuestion(index: index, reason: reason)
                     }
                 }
-            case .score(_, let levels):
-                if levels.contains(where: { $0.isEmpty }) {
+            case .score(let question):
+                if question.levels.contains(where: { $0.text.isEmpty }) {
                     throw DecisionError.unsupportedQuestion(
                         index: index,
                         reason: "Gemini does not accept an empty score level."

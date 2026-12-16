@@ -65,13 +65,9 @@ struct OllamaDecisionModelTests {
         #expect(response.usage.outputTokenCount == 1)
         #expect(
             response.answers[0]
-                == .choice(
-                    name: "bug",
-                    probabilities: ["billing": 0.0125, "bug": 0.9781, "account": 0.0094],
-                    confidence: 0.8906
-                )
+                == .choice(Choice("bug", ["billing": 0.0125, "bug": 0.9781, "account": 0.0094], confidence: 0.8906))
         )
-        #expect(response.answers[1] == .binary(probability: 0.959))
+        #expect(response.answers[1] == .binary(Binary(probability: 0.959)))
 
         let recorded = try #require(host.recorded.first)
         #expect(recorded.headers["Authorization"] == nil)
@@ -111,10 +107,12 @@ struct OllamaDecisionModelTests {
         #expect(
             response.answers[0]
                 == .score(
-                    value: 0.8308,
-                    probabilities: [0.25, 0.6692, 0.0808],
-                    legend: ["Routine", "Soon", "Immediate"],
-                    confidence: 0.1234
+                    Score(
+                        value: 0.8308,
+                        probabilities: [0.25, 0.6692, 0.0808],
+                        confidence: 0.1234,
+                        levels: ["Routine", "Soon", "Immediate"]
+                    )
                 )
         )
     }
@@ -207,12 +205,15 @@ struct OllamaDecisionModelTests {
 
         #expect(
             response.answers == [
-                .score(value: 1.12, probabilities: [0.03, 0.83, 0.15], confidence: 0.61),
-                .choice(
-                    name: "bug",
-                    probabilities: ["billing": 0.03, "bug": 0.83, "account": 0.15],
-                    confidence: 0.61
+                .score(
+                    Score(
+                        value: 1.12,
+                        probabilities: [0.03, 0.83, 0.15],
+                        confidence: 0.61,
+                        levels: ["Routine", "Soon", "Immediate"]
+                    )
                 ),
+                .choice(Choice("bug", ["billing": 0.03, "bug": 0.83, "account": 0.15], confidence: 0.61)),
             ]
         )
     }

@@ -221,13 +221,15 @@ struct SystemOneNemotronDecisionTests {
         #expect(response.modelID == Self.modelID)
         #expect(
             response.answers == [
-                .choice(name: "operations", probabilities: ["billing": 0.03, "operations": 0.97], confidence: 0.97),
-                .binary(probability: 0.92),
+                .choice(Choice("operations", ["billing": 0.03, "operations": 0.97], confidence: 0.97)),
+                .binary(Binary(probability: 0.92, confidence: 0.92)),
                 .score(
-                    value: 1.8,
-                    probabilities: [0.05, 0.1, 0.85],
-                    legend: ["Low impact", "Degraded service", "Service unavailable"],
-                    confidence: 0.85
+                    Score(
+                        value: 1.8,
+                        probabilities: [0.05, 0.1, 0.85],
+                        confidence: 0.85,
+                        levels: ["Low impact", "Degraded service", "Service unavailable"]
+                    )
                 ),
             ]
         )

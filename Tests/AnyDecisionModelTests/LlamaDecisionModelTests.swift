@@ -96,18 +96,18 @@ import Testing
             #expect(response.answers.count == 2)
             #expect(response.usage.inputTokenCount > 0)
 
-            guard case .choice(let name, let probabilities, _) = response.answers[0] else {
+            guard case .choice(let choice) = response.answers[0] else {
                 Issue.record("Expected a choice answer.")
                 return
             }
-            #expect(probabilities.keys.contains(name))
+            #expect(choice.distribution.contains { $0.option == choice.value })
 
-            guard case .score(let value, let scoreProbabilities, _, _) = response.answers[1] else {
+            guard case .score(let score) = response.answers[1] else {
                 Issue.record("Expected a score answer.")
                 return
             }
-            #expect(scoreProbabilities.count == 3)
-            #expect((0 ... 2).contains(value))
+            #expect(score.probabilities.count == 3)
+            #expect((0 ... 2).contains(score.value))
         }
 
         @Test func sessionSurvivesCacheRemoval() async throws {

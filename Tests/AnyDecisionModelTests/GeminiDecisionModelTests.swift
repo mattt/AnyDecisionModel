@@ -177,13 +177,16 @@ struct GeminiDecisionModelTests {
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 512, outputTokenCount: 0))
         #expect(
             response.answers == [
-                .binary(probability: 0.93),
-                .choice(
-                    name: "billing",
-                    probabilities: ["billing": 0.85, "technical": 0.1, "sales": 0.05],
-                    confidence: 0.85
+                .binary(Binary(probability: 0.93, confidence: 0.93)),
+                .choice(Choice("billing", ["billing": 0.85, "technical": 0.1, "sales": 0.05], confidence: 0.85)),
+                .score(
+                    Score(
+                        value: 1.4,
+                        probabilities: [0.1, 0.4, 0.5],
+                        confidence: 0.5,
+                        levels: angerLevels.map { ScoreLevel($0) }
+                    )
                 ),
-                .score(value: 1.4, probabilities: [0.1, 0.4, 0.5], legend: angerLevels, confidence: 0.5),
             ]
         )
         #expect(response.diagnostics.isEmpty)
@@ -759,11 +762,11 @@ struct GeminiDecisionModelLiveTests {
             .score(instructions: "How urgent is this ticket?", levels: ["Routine", "Soon", "Immediate"]),
         ])
 
-        guard case .binary(let probability) = response.answers[0] else {
+        guard case .binary(let binary) = response.answers[0] else {
             Issue.record("Expected a binary answer.")
             return
         }
-        #expect((0.01 ... 0.99).contains(probability))
+        #expect((0.01 ... 0.99).contains(binary.probability))
         #expect(response.usage.inputTokenCount > 0)
     }
 

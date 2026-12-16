@@ -205,11 +205,11 @@ struct TokenScoringTests {
             for: .choice(instructions: "x", options: [ChoiceOption("a"), ChoiceOption("b")]),
             probabilities: Calibration.identity.probabilities(logMasses: masses, binary: false)
         )
-        guard case .choice(_, _, let confidence) = answer else {
+        guard case .choice(let choice) = answer else {
             Issue.record("Expected a choice answer.")
             return
         }
-        #expect(confidence > 0.99)
+        #expect(choice.confidence > 0.99)
     }
 
     @Test func answersUseLocalConfidence() {
@@ -217,24 +217,24 @@ struct TokenScoringTests {
             for: .choice(instructions: "x", options: [ChoiceOption("heads"), ChoiceOption("tails")]),
             probabilities: [0.5, 0.5]
         )
-        #expect(choice == .choice(name: "heads", probabilities: ["heads": 0.5, "tails": 0.5], confidence: 0))
+        #expect(choice == .choice(Choice("heads", ["heads": 0.5, "tails": 0.5], confidence: 0)))
 
         let certain = TokenScoring.answer(
             for: .choice(instructions: "x", options: [ChoiceOption("heads"), ChoiceOption("tails")]),
             probabilities: [0, 1]
         )
-        #expect(certain == .choice(name: "tails", probabilities: ["heads": 0, "tails": 1], confidence: 1))
+        #expect(certain == .choice(Choice("tails", ["heads": 0, "tails": 1], confidence: 1)))
 
         let score = TokenScoring.answer(
             for: .score(instructions: "x", levels: ["Calm", "Frustrated", "Very angry"]),
             probabilities: [0, 0.32, 0.68]
         )
-        guard case .score(let value, _, let legend, _) = score else {
+        guard case .score(let result) = score else {
             Issue.record("Expected a score answer.")
             return
         }
-        #expect(abs(value - 1.68) < 1e-12)
-        #expect(legend == ["Calm", "Frustrated", "Very angry"])
+        #expect(abs(result.value - 1.68) < 1e-12)
+        #expect(result.levels == ["Calm", "Frustrated", "Very angry"])
     }
 
     @Test func promptPutsStateBeforeQuestion() throws {
@@ -248,6 +248,26 @@ struct TokenScoringTests {
         #expect(a.prefix(sharedPrefix).contains("I flipped a coin."))
         #expect(a.hasSuffix("Allowed answers: yes, no"))
         #expect(b.contains("A. heads\nB. tails"))
+    }
+
+    @Test func promptRendersLevelDescriptions() throws {
+        let question = Question.score(
+            instructions: "How angry?",
+            levels: ["Calm", ScoreLevel("Angry", description: "Threatens to leave.")]
+        )
+        let message = try TokenScoring.userMessage(state: "s", question: question)
+        #expect(message.contains("0. Calm\n1. Angry: Threatens to leave."))
+    }
+
+    @Test func binaryAnswerHasLocalConfidence() {
+        let question = Question.binary(instructions: "x")
+        #expect(
+            TokenScoring.answer(for: question, probabilities: [0.5, 0.5])
+                == .binary(Binary(probability: 0.5, confidence: 0))
+        )
+        #expect(
+            TokenScoring.answer(for: question, probabilities: [1, 0]) == .binary(Binary(probability: 1, confidence: 1))
+        )
     }
 
     @Test func promptRendersOptionRotationAndCriteria() throws {

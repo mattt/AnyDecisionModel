@@ -2,40 +2,89 @@ import Foundation
 
 /// The answer to one ``Question``.
 ///
-/// The confidence of a choice or score answer
+/// Each case holds a structure with the fields of one kind of answer.
+/// The confidence of an answer
 /// tells you how concentrated the distribution is, from 0 to 1.
 /// Jev computes this value remotely and does not publish the formula.
-/// Local models report `1 - H(p) / \log n`, the normalized entropy complement.
+/// Local models report `1 - H(p) / \log n`, the normalized entropy complement,
+/// with _n_ = 2 for a binary answer.
 /// This measures concentration, not the probability that the answer is correct.
-/// Binary answers have no confidence value.
+/// A remote binary answer has a confidence only if the server sends one.
 ///
 /// Local models return choice and score probabilities that sum to 1.
 /// Remote backends return the probabilities that the server sends,
 /// which the server can round,
 /// so their total can differ from 1 by a small amount
 /// that grows with the number of options or levels, up to 0.15.
+///
+/// More kinds of answer can be added.
+/// When a package that depends on this package builds with Swift 6.4 or later,
+/// a `switch` over an answer in that package needs an `@unknown default` case.
+/// Code in this package, including its tests, needs no such case.
+///
+/// - Note: In version 0.11 and earlier,
+///   each case held the answer fields as associated values,
+///   such as `case .choice(let name, let probabilities, let confidence)`.
+///   Match the payload instead, as in `case .choice(let choice)`,
+///   and read `choice.value` and `choice.probability(of:)`.
+///   A binary answer is a ``Binary`` with a ``Binary/probability``.
+///   A score answer has no legend; ``Score/levels`` holds the question's levels.
+#if hasAttribute(nonexhaustive)
+    @nonexhaustive
+#endif
 public enum Answer: Hashable, Sendable {
     /// The answer to a binary question.
-    ///
-    /// - Parameter probability: The probability that the answer is "yes", from 0 to 1.
-    case binary(probability: Double)
+    case binary(Binary)
 
     /// The answer to a choice question.
     ///
-    /// - Parameters:
-    ///   - name: The name of the most probable option.
-    ///   - probabilities: The probability of each option, keyed by option name.
-    ///   - confidence: How concentrated the distribution is, from 0 to 1.
-    case choice(name: String, probabilities: [String: Double], confidence: Double)
+    /// The value is the name of the most probable option.
+    /// In a response from a session,
+    /// the distribution lists the options in the order of the question.
+    case choice(Choice<String>)
 
     /// The answer to a score question.
     ///
+    /// In a response from a session,
+    /// ``Score/levels`` holds the levels of the question.
+    case score(Score)
+}
+
+// MARK: - Binary
+
+/// The result of a binary question.
+public struct Binary: Hashable, Sendable {
+    /// The probability that the answer is "yes", from 0 to 1.
+    public var probability: Double
+
+    /// How concentrated the distribution is, from 0 to 1,
+    /// or `nil` if the backend did not report a value.
+    ///
+    /// Local models report `1 - H(p) / \log 2`,
+    /// where _p_ is the distribution of "yes" and "no".
+    /// Remote backends report the value that the server sends,
+    /// or `nil` if the server sends none or sends `null`.
+    /// This measures concentration, not the probability that the answer is correct.
+    ///
+    /// A session accepts a finite value from -0.01 through 1.01,
+    /// the range from 0 to 1 with the tolerance of the other confidence values,
+    /// and keeps it unchanged.
+    /// A value outside that range fails the whole batch
+    /// with ``DecisionError/invalidResponse(_:)``,
+    /// and a value that is not a number fails it with a ``DecisionError/Kind/decodingError`` error,
+    /// even for a caller that reads only the probability.
+    public var confidence: Double?
+
+    /// Creates the result of a binary question.
+    ///
     /// - Parameters:
-    ///   - value: The expected level index under `probabilities`.
-    ///   - probabilities: The probability of each level, indexed from the lowest level.
-    ///   - legend: The level descriptions, if the backend returns them.
-    ///   - confidence: How concentrated the distribution is, from 0 to 1.
-    case score(value: Double, probabilities: [Double], legend: [String]? = nil, confidence: Double)
+    ///   - probability: The probability that the answer is "yes", from 0 to 1.
+    ///   - confidence: How concentrated the distribution is, from 0 to 1,
+    ///     or `nil` if the backend has no value.
+    public init(probability: Double, confidence: Double? = nil) {
+        self.probability = probability
+        self.confidence = confidence
+    }
 }
 
 // MARK: - Validation
@@ -72,6 +121,11 @@ extension Answer {
         min(Double(count) * 0.005, 0.15) + 1e-9
     }
 
+    /// Checks that the answer is a well-formed answer to a question.
+    ///
+    /// A choice answer can list its outcomes in any order.
+    ///
+    /// - Throws: ``DecisionError/invalidResponse(_:)`` for the first problem found.
     func validate(for question: Question, index: Int) throws {
         let tolerance = Self.valueTolerance
         func fail(_ reason: String) -> DecisionError {
@@ -90,24 +144,30 @@ extension Answer {
         }
 
         switch (question, self) {
-        case (.binary, .binary(let probability)):
-            try checkProbability(probability, "binary")
+        case (.binary, .binary(let answer)):
+            try checkProbability(answer.probability, "binary")
+            if let confidence = answer.confidence {
+                try checkProbability(confidence, "The confidence")
+            }
 
-        case (.choice(_, let options), .choice(let name, let probabilities, let confidence)):
-            let expected = Set(options.map(\.name))
-            guard Set(probabilities.keys) == expected else {
+        case (.choice(let question), .choice(let choice)):
+            let expected = Set(question.options.map(\.name))
+            let names = choice.distribution.map(\.option)
+            guard names.count == expected.count, Set(names) == expected else {
                 throw fail("The probabilities do not match the options.")
             }
-            guard expected.contains(name) else {
-                throw fail("The choice \"\(name)\" is not an option.")
+            guard expected.contains(choice.value) else {
+                throw fail("The choice \"\(choice.value)\" is not an option.")
             }
-            for (option, value) in probabilities {
-                try checkProbability(value, "The probability of \"\(option)\"")
+            for outcome in choice.distribution {
+                try checkProbability(outcome.probability, "The probability of \"\(outcome.option)\"")
             }
-            try checkTotal(probabilities.values)
-            try checkProbability(confidence, "The confidence")
+            try checkTotal(choice.distribution.map(\.probability))
+            try checkProbability(choice.confidence, "The confidence")
 
-        case (.score(_, let levels), .score(let value, let probabilities, _, let confidence)):
+        case (.score(let question), .score(let score)):
+            let levels = question.levels
+            let probabilities = score.probabilities
             guard probabilities.count == levels.count else {
                 throw fail("Expected \(levels.count) level probabilities, got \(probabilities.count).")
             }
@@ -115,13 +175,13 @@ extension Answer {
                 try checkProbability(probability, "The probability of level \(level)")
             }
             try checkTotal(probabilities)
-            guard value.isFinite,
-                value >= -tolerance,
-                value <= Double(levels.count - 1) + tolerance
+            guard score.value.isFinite,
+                score.value >= -tolerance,
+                score.value <= Double(levels.count - 1) + tolerance
             else {
-                throw fail("The score \(value) is outside the scale.")
+                throw fail("The score \(score.value) is outside the scale.")
             }
-            try checkProbability(confidence, "The confidence")
+            try checkProbability(score.confidence, "The confidence")
 
         case (.binary, _):
             throw fail("Expected a binary answer.")
@@ -129,6 +189,33 @@ extension Answer {
             throw fail("Expected a choice answer.")
         case (.score, _):
             throw fail("Expected a score answer.")
+        }
+    }
+
+    /// Returns the answer with the details that the session fills in.
+    ///
+    /// A choice lists its outcomes in the order of the question's options,
+    /// and a score holds the question's levels.
+    /// A choice whose outcomes are not one for each option keeps its order,
+    /// so that ``validate(for:index:)`` still reports the problem.
+    func completed(for question: Question) -> Answer {
+        switch (question, self) {
+        case (.choice(let question), .choice(var choice)):
+            var byName: [String: Choice<String>.Outcome] = [:]
+            for outcome in choice.distribution {
+                byName[outcome.option] = outcome
+            }
+            let ordered = question.options.compactMap { byName[$0.name] }
+            guard ordered.count == choice.distribution.count else {
+                return self
+            }
+            choice.distribution = ordered
+            return .choice(choice)
+        case (.score(let question), .score(var score)):
+            score.levels = question.levels
+            return .score(score)
+        default:
+            return self
         }
     }
 }
@@ -159,43 +246,56 @@ public struct Choice<Option: Hashable & Sendable>: Hashable, Sendable {
 
         /// The probability of the option.
         public var probability: Double
+
+        /// Creates an option with its probability.
+        ///
+        /// - Parameters:
+        ///   - option: The option.
+        ///   - probability: The probability of the option.
+        public init(option: Option, probability: Double) {
+            self.option = option
+            self.probability = probability
+        }
+    }
+
+    /// Creates the result of a choice.
+    ///
+    /// A backend that returns a ``Answer/choice(_:)`` answer
+    /// can list the outcomes in any order;
+    /// the session orders them as the question's options.
+    ///
+    /// - Parameters:
+    ///   - value: The most probable option.
+    ///   - distribution: The options with their probabilities.
+    ///   - confidence: How concentrated the distribution is, from 0 to 1.
+    public init(value: Option, distribution: [Outcome], confidence: Double) {
+        self.value = value
+        self.distribution = distribution
+        self.confidence = confidence
     }
 
     /// Returns the probability of an option, or 0 if it is not in the distribution.
     public func probability(of option: Option) -> Double {
         distribution.first { $0.option == option }?.probability ?? 0
     }
+}
 
-    /// Creates a typed choice from the values of a choice answer.
+extension Choice<String> {
+    /// Returns the choice with a typed value for each option name.
     ///
-    /// - Parameters:
-    ///   - name: The name of the most probable option.
-    ///   - probabilities: The probability of each option, keyed by option name.
-    ///   - confidence: How concentrated the distribution is.
-    ///   - options: The options with their names, in the order of the question.
-    init(
-        name: String,
-        probabilities: [String: Double],
-        confidence: Double,
-        options: [(Option, String)]
-    ) throws {
-        var distribution: [Outcome] = []
-        var value: Option?
-        for (option, optionName) in options {
-            guard let probability = probabilities[optionName] else {
-                throw DecisionError.invalidResponse("No probability for option \"\(optionName)\".")
-            }
-            distribution.append(Outcome(option: option, probability: probability))
-            if optionName == name {
-                value = option
-            }
+    /// - Parameter values: The typed values, in the order of the distribution.
+    ///   The array has one value for each outcome.
+    /// - Throws: ``DecisionError/invalidResponse(_:)``
+    ///   if the most probable option is not in the distribution.
+    func map<Value: Hashable & Sendable>(to values: [Value]) throws -> Choice<Value> {
+        guard let index = distribution.firstIndex(where: { $0.option == value }) else {
+            throw DecisionError.invalidResponse("The choice \"\(value)\" is not an option.")
         }
-        guard let value else {
-            throw DecisionError.invalidResponse("The choice \"\(name)\" is not an option.")
-        }
-        self.value = value
-        self.distribution = distribution
-        self.confidence = confidence
+        return Choice<Value>(
+            value: values[index],
+            distribution: zip(values, distribution).map { .init(option: $0, probability: $1.probability) },
+            confidence: confidence
+        )
     }
 }
 
@@ -213,8 +313,11 @@ public struct Score: Hashable, Sendable {
     /// so their total can differ from 1 if the server rounds them.
     public var probabilities: [Double]
 
-    /// The level descriptions.
-    public var levels: [String]
+    /// The levels of the question, from lowest to highest.
+    ///
+    /// In a response from a session, these are the question's levels.
+    /// A backend can leave this empty, because the session fills it in.
+    public var levels: [ScoreLevel]
 
     /// How concentrated the distribution is, from 0 to 1.
     ///
@@ -224,5 +327,20 @@ public struct Score: Hashable, Sendable {
     /// The index of the most probable level.
     public var mostLikelyLevelIndex: Int {
         probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
+    }
+
+    /// Creates the result of a score question.
+    ///
+    /// - Parameters:
+    ///   - value: The expected level index, from 0 to `probabilities.count - 1`.
+    ///   - probabilities: The probability of each level, indexed from the lowest level.
+    ///   - confidence: How concentrated the distribution is, from 0 to 1.
+    ///   - levels: The levels of the question.
+    ///     A backend can omit them, because the session fills them in.
+    public init(value: Double, probabilities: [Double], confidence: Double, levels: [ScoreLevel] = []) {
+        self.value = value
+        self.probabilities = probabilities
+        self.levels = levels
+        self.confidence = confidence
     }
 }

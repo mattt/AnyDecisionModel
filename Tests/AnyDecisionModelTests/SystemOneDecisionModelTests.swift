@@ -70,7 +70,7 @@ struct SystemOneDecisionModelTests {
         let response = try await session.decide([.binary(instructions: "Is this urgent?")])
 
         #expect(response.modelID == "served-model")
-        #expect(response.answers == [.binary(probability: 0.75)])
+        #expect(response.answers == [.binary(Binary(probability: 0.75))])
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 42, outputTokenCount: 1))
 
         let recorded = try #require(host.recorded.first)
@@ -349,7 +349,7 @@ struct SystemOneDecisionModelTests {
 
     // MARK: - Dialect additions
 
-    @Test func ignoresConfidenceOnBinaryAnswer() async throws {
+    @Test func passesConfidenceOnBinaryAnswerThrough() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
             json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.8, "confidence": 0.4}}}"#
@@ -358,7 +358,70 @@ struct SystemOneDecisionModelTests {
 
         let response = try await session.decide([.binary(instructions: "Is this urgent?")])
 
-        #expect(response.answers == [.binary(probability: 0.8)])
+        #expect(response.answers == [.binary(Binary(probability: 0.8, confidence: 0.4))])
+    }
+
+    /// A binary confidence from -0.01 through 1.01 is kept as the server sent it.
+    @Test(arguments: [-0.01, 0, 1, 1.01])
+    func acceptsBinaryConfidenceWithinTolerance(confidence: Double) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.8, "confidence": \#(confidence)}}}"#
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let binary = try await session.binary("Is this urgent?")
+
+        #expect(binary == Binary(probability: 0.8, confidence: confidence))
+    }
+
+    /// A binary confidence outside the tolerance fails the batch,
+    /// even for a caller that reads only the probability.
+    @Test(arguments: [-0.011, 1.011])
+    func rejectsBinaryConfidenceOutsideTolerance(confidence: Double) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {
+                  "0": {"type": "noul", "noul": 0.8},
+                  "1": {"type": "noul", "noul": 0.8, "confidence": \(confidence)}
+                }}
+                """
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        await expectDecisionError(
+            DecisionError.invalidResponse(
+                "Question at index 1: The confidence \(confidence) is not a probability.",
+                questionIndex: 1
+            )
+        ) {
+            try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+        }
+    }
+
+    @Test func decodesNullBinaryConfidenceAsNil() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.8, "confidence": null}}}"#
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        #expect(try await session.binary("Is this urgent?") == Binary(probability: 0.8))
+    }
+
+    @Test func rejectsBinaryConfidenceThatIsNotANumber() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.8, "confidence": "high"}}}"#
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        await #expect {
+            try await session.probability(of: "Is this urgent?")
+        } throws: { error in
+            (error as? DecisionError)?.kind == .decodingError
+        }
     }
 
     @Test func ignoresLabelMassAndUsageAdditions() async throws {
@@ -384,8 +447,8 @@ struct SystemOneDecisionModelTests {
 
         #expect(
             response.answers == [
-                .binary(probability: 0.3),
-                .choice(name: "b", probabilities: ["a": 0.4, "b": 0.6], confidence: 0.03),
+                .binary(Binary(probability: 0.3)),
+                .choice(Choice("b", ["a": 0.4, "b": 0.6], confidence: 0.03)),
             ]
         )
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 120, outputTokenCount: 1))
@@ -1155,15 +1218,17 @@ struct SystemOneDecisionModelImageTests {
         #expect(response.modelID == "LiquidAI/d1-Omni-2B-GGUF:Q8_0")
         #expect(
             response.answers == [
-                .binary(probability: 0.9365451169408922),
+                .binary(Binary(probability: 0.9365451169408922)),
                 .choice(
-                    name: "circle",
-                    probabilities: [
-                        "circle": 0.9717115522001465,
-                        "square": 0.01730959556979208,
-                        "triangle": 0.010978852230061429,
-                    ],
-                    confidence: 0.9717115522001465
+                    Choice(
+                        "circle",
+                        [
+                            "circle": 0.9717115522001465,
+                            "square": 0.01730959556979208,
+                            "triangle": 0.010978852230061429,
+                        ],
+                        confidence: 0.9717115522001465
+                    )
                 ),
             ]
         )

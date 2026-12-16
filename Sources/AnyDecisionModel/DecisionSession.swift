@@ -67,13 +67,24 @@ public final class DecisionSession: Sendable {
     ///   ``DecisionError/invalidQuestion(index:reason:)``,
     ///   or ``DecisionError/unsupportedQuestion(index:reason:)``
     ///   for the first problem found.
+    ///   A question without an identifier has its position, as a decimal string,
+    ///   as its identifier,
+    ///   and a question whose identifier an earlier question has is invalid.
     private func validate(_ questions: [Question]) throws {
+        var identifiers = Set<String>()
         try model.capabilities.validate(
             questions,
             about: state,
             modelDescription: String(describing: type(of: model))
         ) { question, index in
             try question.validate(index: index)
+            let id = question.id ?? String(index)
+            if !identifiers.insert(id).inserted {
+                throw DecisionError.invalidQuestion(
+                    index: index,
+                    reason: "The identifier \"\(id)\" occurs more than once."
+                )
+            }
         }
     }
 
@@ -117,6 +128,8 @@ public final class DecisionSession: Sendable {
     ///   - options: The options for this request.
     ///     They replace the session's ``options``; the two are not merged.
     /// - Returns: A response with one answer for each question, in the order of the questions.
+    ///   Each choice answer lists its outcomes in the order of the question's options,
+    ///   and each score answer holds the question's levels.
     /// - Throws: ``DecisionError`` if a question is invalid, the batch exceeds a limit,
     ///   or the backend fails,
     ///   or `CancellationError` if the task is cancelled.
@@ -131,8 +144,9 @@ public final class DecisionSession: Sendable {
         }
         try Task.checkCancellation()
         let request = DecisionRequest(state: state, questions: questions, options: options)
-        let response = try await executor.decide(request)
+        var response = try await executor.decide(request)
         try response.validate(against: questions)
+        response.answers = zip(questions, response.answers).map { $1.completed(for: $0) }
         return response
     }
 
@@ -188,11 +202,38 @@ public final class DecisionSession: Sendable {
         criteria: BinaryCriteria? = nil,
         options: DecisionOptions
     ) async throws -> Double {
+        try await binary(instructions, criteria: criteria, options: options).probability
+    }
+
+    /// Answers a yes-or-no question with the session's options.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - criteria: Optional descriptions of true and false answers.
+    /// - Returns: The probability of "yes" and, if the backend reports one, the confidence.
+    public func binary(_ instructions: String, criteria: BinaryCriteria? = nil) async throws -> Binary {
+        try await binary(instructions, criteria: criteria, options: options)
+    }
+
+    /// Answers a yes-or-no question with options for this request.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - criteria: Optional descriptions of true and false answers.
+    ///   - options: The options for this request.
+    ///     They replace the session's ``options``; the two are not merged.
+    /// - Returns: The probability of "yes" and, if the backend reports one, the confidence.
+    @_disfavoredOverload
+    public func binary(
+        _ instructions: String,
+        criteria: BinaryCriteria? = nil,
+        options: DecisionOptions
+    ) async throws -> Binary {
         let answer = try await decide(.binary(instructions: instructions, criteria: criteria), options: options)
-        guard case .binary(let probability) = answer else {
+        guard case .binary(let binary) = answer else {
             throw DecisionError.invalidResponse("Expected a binary answer.")
         }
-        return probability
+        return binary
     }
 
     /// Selects one case of an enumeration, with the session's options.
@@ -263,11 +304,78 @@ public final class DecisionSession: Sendable {
         )
     }
 
+    /// Selects one value from a set defined at run time, with the session's options.
+    ///
+    /// Each value is paired with the option that the model reads.
+    /// Use this method for values that are not strings, such as `true` and `false`,
+    /// or for option names that differ from the values.
+    ///
+    /// ```swift
+    /// let answer = try await session.choice(
+    ///     "Should we refund the order?",
+    ///     from: [
+    ///         (value: true, option: ChoiceOption("refund")),
+    ///         (value: false, option: ChoiceOption("decline")),
+    ///     ]
+    /// )
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - choiceOptions: The values and their options, in display order.
+    ///     A choice needs at least two options,
+    ///     and the values must be distinct.
+    /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``
+    ///   if two values are equal,
+    ///   or another ``DecisionError`` if the question is invalid or the backend fails.
+    @_disfavoredOverload
+    public func choice<Option: Hashable & Sendable>(
+        _ instructions: String,
+        from choiceOptions: [(value: Option, option: ChoiceOption)]
+    ) async throws -> Choice<Option> {
+        try await choice(instructions, from: choiceOptions, options: options)
+    }
+
+    /// Selects one value from a set defined at run time, with options for this request.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - choiceOptions: The values and their options, in display order.
+    ///     A choice needs at least two options,
+    ///     and the values must be distinct.
+    ///   - options: The options for this request.
+    ///     They replace the session's ``options``; the two are not merged.
+    /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``
+    ///   if two values are equal,
+    ///   or another ``DecisionError`` if the question is invalid or the backend fails.
+    @_disfavoredOverload
+    public func choice<Option: Hashable & Sendable>(
+        _ instructions: String,
+        from choiceOptions: [(value: Option, option: ChoiceOption)],
+        options: DecisionOptions
+    ) async throws -> Choice<Option> {
+        // `Choice.probability(of:)` returns the first match,
+        // so two equal values would hide the second probability.
+        var seen = Set<Option>()
+        for (value, option) in choiceOptions where !seen.insert(value).inserted {
+            throw DecisionError.invalidQuestion(
+                index: 0,
+                reason: "The option \"\(option.name)\" has the same value as an earlier option."
+            )
+        }
+        return try await choice(
+            instructions,
+            choiceOptions: choiceOptions.map(\.option),
+            values: choiceOptions.map(\.value),
+            options: options
+        )
+    }
+
     /// Places the state on an ordinal scale, with the session's options.
     ///
     /// - Parameters:
     ///   - instructions: The question.
-    ///   - levels: Level descriptions, from lowest to highest.
+    ///   - levels: Level labels, from lowest to highest.
     public func score(_ instructions: String, levels: [String]) async throws -> Score {
         try await score(instructions, levels: levels, options: options)
     }
@@ -276,7 +384,7 @@ public final class DecisionSession: Sendable {
     ///
     /// - Parameters:
     ///   - instructions: The question.
-    ///   - levels: Level descriptions, from lowest to highest.
+    ///   - levels: Level labels, from lowest to highest.
     ///   - options: The options for this request.
     ///     They replace the session's ``options``; the two are not merged.
     @_disfavoredOverload
@@ -285,11 +393,46 @@ public final class DecisionSession: Sendable {
         levels: [String],
         options: DecisionOptions
     ) async throws -> Score {
-        let answer = try await decide(.score(instructions: instructions, levels: levels), options: options)
-        guard case .score(let value, let probabilities, _, let confidence) = answer else {
+        try await score(instructions, levels: levels.map { ScoreLevel($0) }, options: options)
+    }
+
+    /// Places the state on an ordinal scale
+    /// with levels that can have descriptions,
+    /// with the session's options.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - levels: The levels, from lowest to highest.
+    @_disfavoredOverload
+    public func score(_ instructions: String, levels: [ScoreLevel]) async throws -> Score {
+        try await score(instructions, levels: levels, options: options)
+    }
+
+    /// Places the state on an ordinal scale
+    /// with levels that can have descriptions,
+    /// with options for this request.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - levels: The levels, from lowest to highest.
+    ///   - options: The options for this request.
+    ///     They replace the session's ``options``; the two are not merged.
+    //
+    // The levels are generic, not `[ScoreLevel]`,
+    // so that an empty array literal and a reference without a type annotation
+    // select the `[String]` overload, as in version 0.11.
+    @_disfavoredOverload
+    public func score(
+        _ instructions: String,
+        levels: some Collection<ScoreLevel>,
+        options: DecisionOptions
+    ) async throws -> Score {
+        let question = Question.score(ScoreQuestion(instructions: instructions, levels: Array(levels)))
+        let answer = try await decide(question, options: options)
+        guard case .score(let score) = answer else {
             throw DecisionError.invalidResponse("Expected a score answer.")
         }
-        return Score(value: value, probabilities: probabilities, levels: levels, confidence: confidence)
+        return score
     }
 
     /// Asks a choice question and pairs each option with a typed value.
@@ -300,15 +443,11 @@ public final class DecisionSession: Sendable {
         options: DecisionOptions
     ) async throws -> Choice<Option> {
         let answer = try await decide(.choice(instructions: instructions, options: choiceOptions), options: options)
-        guard case .choice(let name, let probabilities, let confidence) = answer else {
+        guard case .choice(let choice) = answer else {
             throw DecisionError.invalidResponse("Expected a choice answer.")
         }
-        return try Choice(
-            name: name,
-            probabilities: probabilities,
-            confidence: confidence,
-            options: Array(zip(values, choiceOptions.map(\.name)))
-        )
+        // The session orders the distribution as the options, so the values line up.
+        return try choice.map(to: values)
     }
 }
 
