@@ -41,44 +41,53 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         }
     }
 
-    /// Sends questions and returns the request body as text.
-    ///
-    /// The Gemini model encodes its body without sorted keys,
-    /// so the order of its keys depends on hashing, as in version 0.11.
-    /// Its body is returned with sorted keys, so that it can be compared.
-    func requestBody(for questions: [Question]) async throws -> String {
+    /// Sends questions and returns the request body.
+    func requestBody(for questions: [Question]) async throws -> Data {
         let host = StubURLProtocol.Host()
         // The response has no answers, so the call throws after the request is recorded.
         host.enqueue(json: #"{"model": "m", "answers": {}}"#)
         let session = DecisionSession(model: try makeModel(host), state: "The checkout is down.")
         _ = try? await session.decide(questions)
-        let body = try #require(host.recorded.first).body
-        guard self == .gemini else {
-            return String(decoding: body, as: UTF8.self)
-        }
-        let object = try JSONSerialization.jsonObject(with: body)
-        let sorted = try JSONSerialization.data(
-            withJSONObject: object,
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        return String(decoding: sorted, as: UTF8.self)
+        return try #require(host.recorded.first).body
     }
 
-    /// The request body that version 0.11 sends for ``WireFormatTests/questions``.
-    var expectedBody: String {
+    /// Checks a request body against the expected JSON text.
+    ///
+    /// The System One, Jev, and Ollama models encode with sorted keys,
+    /// so their bodies are compared byte for byte.
+    /// The Gemini model encodes without sorted keys,
+    /// so the order of its keys depends on hashing, as in version 0.11,
+    /// and its body is compared as decoded JSON.
+    func expectBody(
+        _ body: Data,
+        systemOneQuestions: String,
+        geminiQuestions: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        let expected: String
         switch self {
         case .systemOne:
-            #"{"model":"my-model","questions":\#(Self.systemOneQuestions),"state":"The checkout is down."}"#
+            expected = #"{"model":"my-model","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
         case .jevFactory, .jev:
-            #"{"model":"jev-latest","questions":\#(Self.systemOneQuestions),"state":"The checkout is down."}"#
+            expected = #"{"model":"jev-latest","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
         case .ollamaFactory, .ollama:
-            #"{"model":"nimble","questions":\#(Self.systemOneQuestions),"state":"The checkout is down."}"#
+            expected = #"{"model":"nimble","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
         case .gemini:
-            #"{"input":"The checkout is down.","model":"gemini-decision-1","questions":\#(Self.geminiQuestions)}"#
+            expected = #"{"input":"The checkout is down.","model":"gemini-decision-1","questions":\#(geminiQuestions)}"#
+            let decoder = JSONDecoder()
+            let decoded = try decoder.decode(JSONValue.self, from: body)
+            #expect(
+                decoded == (try decoder.decode(JSONValue.self, from: Data(expected.utf8))),
+                sourceLocation: sourceLocation
+            )
+            return
         }
+        #expect(body == Data(expected.utf8), sourceLocation: sourceLocation)
     }
 
-    private static let systemOneQuestions =
+    /// The questions that version 0.11 sends for ``WireFormatTests/questions``,
+    /// in the System One dialect.
+    static let systemOneQuestions =
         #"{"0":{"instructions":"Is this urgent?","type":"noul"},"#
         + #""1":{"criteria":{"false":"The customer asks for anything else.","#
         + #""true":"The customer asks for money back."},"instructions":"Is this a refund request?","type":"noul"},"#
@@ -86,7 +95,9 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         + #""instructions":"Which team?","type":"choice"},"#
         + #""3":{"criteria":["Calm","Frustrated","Very angry"],"instructions":"How angry?","type":"score"}}"#
 
-    private static let geminiQuestions =
+    /// The questions that version 0.11 sends for ``WireFormatTests/questions``,
+    /// in the Gemini dialect.
+    static let geminiQuestions =
         #"{"0":{"instructions":"Is this urgent?","type":"noul"},"#
         + #""1":{"criteria":{"false_description":"The customer asks for anything else.","#
         + #""true_description":"The customer asks for money back."},"#
@@ -96,9 +107,11 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         + #""3":{"criteria":["Calm","Frustrated","Very angry"],"instructions":"How angry?","type":"score"}}"#
 }
 
-/// Checks that the request bodies of remote backends are the bytes that version 0.11 sends.
+/// Checks that the built-in HTTP backends send the request bodies that version 0.11 sends.
 ///
-/// The expected bodies were recorded from `main` before questions had payloads and identifiers.
+/// The expected bodies were checked against `main` before questions had payloads and identifiers.
+/// The System One, Jev, and Ollama bodies are compared byte for byte,
+/// and the Gemini body is compared as decoded JSON.
 /// Positions stay the wire keys, so a question's identifier never reaches the server.
 @Suite("Wire format")
 struct WireFormatTests {
@@ -143,21 +156,42 @@ struct WireFormatTests {
 
     @Test(arguments: WireBackend.allCases)
     func bodyMatchesVersionZeroEleven(backend: WireBackend) async throws {
-        #expect(try await backend.requestBody(for: Self.questions) == backend.expectedBody)
+        try backend.expectBody(
+            try await backend.requestBody(for: Self.questions),
+            systemOneQuestions: WireBackend.systemOneQuestions,
+            geminiQuestions: WireBackend.geminiQuestions
+        )
     }
 
     @Test(arguments: WireBackend.allCases)
     func identifiersDoNotReachTheServer(backend: WireBackend) async throws {
-        #expect(try await backend.requestBody(for: Self.identifiedQuestions) == backend.expectedBody)
+        try backend.expectBody(
+            try await backend.requestBody(for: Self.identifiedQuestions),
+            systemOneQuestions: WireBackend.systemOneQuestions,
+            geminiQuestions: WireBackend.geminiQuestions
+        )
     }
 
+    /// A level description changes the level's text on the wire;
+    /// an identifier changes nothing.
     @Test(arguments: WireBackend.allCases)
-    func levelDescriptionsAreSentWithTheirLabels(backend: WireBackend) async throws {
-        let question = Question.score(
-            instructions: "How angry?",
-            levels: [ScoreLevel("Calm"), ScoreLevel("Angry", description: "The customer threatens to leave.")]
+    func bodyWithIdentifierAndLevelDescription(backend: WireBackend) async throws {
+        let questions: [Question] = [
+            .binary(instructions: "Is this urgent?", id: "urgent"),
+            .score(
+                instructions: "How angry?",
+                levels: ["Calm", ScoreLevel("Angry", description: "The customer threatens to leave.")],
+                id: "anger"
+            ),
+        ]
+        let wireQuestions =
+            #"{"0":{"instructions":"Is this urgent?","type":"noul"},"#
+            + #""1":{"criteria":["Calm","Angry: The customer threatens to leave."],"#
+            + #""instructions":"How angry?","type":"score"}}"#
+        try backend.expectBody(
+            try await backend.requestBody(for: questions),
+            systemOneQuestions: wireQuestions,
+            geminiQuestions: wireQuestions
         )
-        let body = try await backend.requestBody(for: [question])
-        #expect(body.contains(#""criteria":["Calm","Angry: The customer threatens to leave."]"#))
     }
 }
