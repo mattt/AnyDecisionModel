@@ -265,6 +265,69 @@ struct GeminiDecisionModelTests {
         #expect(response.usage.inputTokenCountsByModality == ["text": 120, "image": 580, "audio": 200])
     }
 
+    /// Sends one binary question and returns the response for a usage object.
+    private func response(usage: String) async throws -> DecisionSession.Response {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"answers": {"0": {"type": "noul", "noul": 0.5, "confidence": 0.5}}, "usage": "#
+                + usage + "}"
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+        return try await session.decide([.binary(instructions: "x")])
+    }
+
+    @Test(
+        arguments: [
+            // The ordinary duplicate is added.
+            (#"[{"modality": "text", "tokens": 4}, {"modality": "text", "tokens": 6}]"#, ["text": 10]),
+            // A negative count makes the breakdown invalid.
+            (#"[{"modality": "text", "tokens": 12}, {"modality": "image", "tokens": -2}]"#, [:]),
+            // A sum that overflows makes the breakdown invalid instead of trapping.
+            (#"[{"modality": "image", "tokens": 9223372036854775807}, {"modality": "image", "tokens": 1}]"#, [:]),
+        ]
+    )
+    func addsModalityCountsAndDropsAnInvalidBreakdown(breakdown: String, expected: [String: Int]) async throws {
+        let response = try await response(
+            usage: #"{"total_input_tokens": 10, "input_tokens_by_modality": \#(breakdown), "total_output_tokens": 0}"#
+        )
+        #expect(response.usage.inputTokenCount == 10)
+        #expect(response.usage.outputTokenCount == 0)
+        #expect(response.usage.inputTokenCountsByModality == expected)
+    }
+
+    /// Breakdowns that don't match Gemini's documented shape.
+    static let malformedBreakdowns = [
+        #"[{"tokens": 1}]"#,
+        #"[{"modality": null, "tokens": 1}]"#,
+        #"[null]"#,
+        #"[{"modality": "text", "tokens": "1"}]"#,
+        #"[{"modality": 7, "tokens": 1}]"#,
+        #"{"text": 1}"#,
+        #""text""#,
+    ]
+
+    @Test(arguments: malformedBreakdowns)
+    func malformedModalityBreakdownKeepsTheAnswers(breakdown: String) async throws {
+        let response = try await response(
+            usage: #"{"total_input_tokens": 3, "input_tokens_by_modality": \#(breakdown), "total_output_tokens": 0}"#
+        )
+        #expect(response.answers == [.binary(Binary(probability: 0.5, confidence: 0.5))])
+        #expect(response.usage == DecisionSession.Usage(inputTokenCount: 3, outputTokenCount: 0))
+    }
+
+    @Test(arguments: malformedBreakdowns)
+    func malformedModalityBreakdownKeepsTheBlockedInput(breakdown: String) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"prompt_feedback": {"block_reason": "safety"}, "#
+                + #""usage": {"input_tokens_by_modality": \#(breakdown)}}"#
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+        await expectDecisionError(DecisionError.inputBlocked(reason: "safety", message: nil)) {
+            _ = try await session.probability(of: "Question?")
+        }
+    }
+
     @Test func usageWithoutModalitiesHasEmptyDictionary() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
@@ -902,6 +965,28 @@ struct GeminiDecisionModelTests {
             #expect(error.kind == .unsupportedOption)
         }
         #expect(host.recorded.isEmpty)
+    }
+
+    /// A resolution is checked only for the kinds of attachment that the request sends.
+    @Test(
+        arguments: [
+            DecisionState.text("A ticket."),
+            DecisionState.segments([
+                .text("Look:"),
+                .attachment(DecisionState.Attachment(imageData: Data([1]), mimeType: "image/png")),
+                .attachment(DecisionState.Attachment(audioData: Data([3]), mimeType: "audio/wav")),
+            ]),
+        ]
+    )
+    func unusedUltraHighVideoAndDocumentResolutionsAreIgnored(state: DecisionState) async throws {
+        var options = DecisionOptions()
+        options[custom: GeminiDecisionModel.self] = .init(videoResolution: .ultraHigh, documentResolution: .ultraHigh)
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"answers": {"0": {"type": "noul", "noul": 0.5, "confidence": 0.5}}}"#)
+        let session = DecisionSession(model: makeModel(host), state: state, options: options)
+        #expect(try await session.probability(of: "Urgent?") == 0.5)
+        let body = try #require(host.recorded.first).body
+        #expect(!String(decoding: body, as: UTF8.self).contains("resolution"))
     }
 
     @Test func sendsNormalizedMIMEType() async throws {

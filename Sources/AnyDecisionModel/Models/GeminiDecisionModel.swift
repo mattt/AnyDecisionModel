@@ -134,7 +134,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             try GeminiDecisionModel.check(state)
             try GeminiDecisionModel.check(questions)
             let options = request.options[custom: GeminiDecisionModel.self] ?? CustomOptions()
-            try options.check()
+            try options.check(state.attachments)
 
             // Gemini keys questions and answers by identifier. Use each question's position.
             let keys = questions.indices.map(String.init)
@@ -428,6 +428,8 @@ extension GeminiDecisionModel {
     ///
     /// A higher resolution uses more input tokens.
     /// Google documents `medium` as the default for PDF documents.
+    /// Google's guide shows `ultra_high` only for images,
+    /// and Gemini rejects it for a PDF document with HTTP 400.
     public enum MediaResolution: String, Hashable, Sendable, CaseIterable {
         /// A low resolution, which uses the fewest tokens.
         case low
@@ -438,7 +440,9 @@ extension GeminiDecisionModel {
         /// A high resolution.
         case high
 
-        /// The highest resolution, for images only.
+        /// The highest resolution.
+        ///
+        /// This client sends it for images only.
         case ultraHigh = "ultra_high"
     }
 
@@ -448,19 +452,23 @@ extension GeminiDecisionModel {
     /// A resolution applies to every attachment of its kind in the request.
     /// A `nil` resolution sends no `resolution` field,
     /// so Gemini uses its default.
-    /// Gemini does not accept a resolution for audio.
+    /// There is no audio resolution,
+    /// because Gemini rejects a `resolution` field on an audio block with HTTP 400.
     public struct CustomOptions: CustomDecisionOptions {
         /// The resolution for image attachments.
         public var imageResolution: MediaResolution?
 
         /// The resolution for video attachments.
         ///
-        /// Gemini does not accept ``MediaResolution/ultraHigh`` for video.
+        /// This client rejects ``MediaResolution/ultraHigh`` for video,
+        /// because Google's guide shows it only for images.
+        /// Whether Gemini accepts it for video is not verified.
         public var videoResolution: MediaResolution?
 
         /// The resolution for PDF document attachments.
         ///
-        /// Gemini does not accept ``MediaResolution/ultraHigh`` for documents.
+        /// Gemini rejects ``MediaResolution/ultraHigh`` for documents with HTTP 400,
+        /// so this client rejects it before it sends a request.
         public var documentResolution: MediaResolution?
 
         /// Creates request options.
@@ -490,19 +498,28 @@ extension GeminiDecisionModel {
             }
         }
 
-        /// Checks the options before a request is sent.
+        /// Checks the options against the attachments that a request sends.
         ///
+        /// Only the resolution of a kind that the request sends is checked,
+        /// so an option for an absent kind has no effect.
+        ///
+        /// - Parameter attachments: The attachments in the request's state.
         /// - Throws: ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
-        ///   if a video or document resolution is ``MediaResolution/ultraHigh``.
-        func check() throws {
-            if videoResolution == .ultraHigh {
+        ///   if the request sends a video or a document
+        ///   and its resolution is ``MediaResolution/ultraHigh``.
+        func check(_ attachments: [DecisionState.Attachment]) throws {
+            let kinds = Set(attachments.map(\.kind))
+            if kinds.contains(.video), videoResolution == .ultraHigh {
+                // Google's guide shows ultra_high only for images.
+                // This client's restriction for video is not verified with Gemini.
                 throw DecisionError.unsupportedOption(
-                    "Gemini accepts the ultra_high resolution for images only, not video."
+                    "This client sends the ultra_high resolution for images only, not video."
                 )
             }
-            if documentResolution == .ultraHigh {
+            if kinds.contains(.document), documentResolution == .ultraHigh {
                 throw DecisionError.unsupportedOption(
-                    "Gemini accepts the ultra_high resolution for images only, not documents."
+                    "Gemini does not support the ultra_high resolution for documents; "
+                        + "use low, medium, or high."
                 )
             }
         }
@@ -640,12 +657,14 @@ struct GeminiResponse: Decodable {
         var inputTokenCount: Int
         var outputTokenCount: Int
 
-        /// The input tokens for each modality, such as `text` or `image`.
+        /// The input tokens for each modality, keyed by the modality string that Gemini sends,
+        /// such as `text`, `image`, or `audio`.
         ///
-        /// Gemini sends an array of entries with a modality and a token count.
-        /// The counts of repeated modalities are added.
+        /// Gemini counts the tokens of a PDF document as `image`.
+        /// The dictionary is empty if the breakdown is missing or invalid.
         var inputTokenCountsByModality: [String: Int]
 
+        /// One entry of the breakdown.
         private struct ModalityCount: Decodable {
             var modality: String
             var tokens: Int?
@@ -661,11 +680,29 @@ struct GeminiResponse: Decodable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             inputTokenCount = try container.decodeIfPresent(Int.self, forKey: .inputTokenCount) ?? 0
             outputTokenCount = try container.decodeIfPresent(Int.self, forKey: .outputTokenCount) ?? 0
-            let modalities =
-                try container.decodeIfPresent([ModalityCount].self, forKey: .inputTokenCountsByModality) ?? []
-            inputTokenCountsByModality = modalities.reduce(into: [:]) { counts, entry in
-                counts[entry.modality, default: 0] += entry.tokens ?? 0
+            // The breakdown is informational,
+            // so a malformed one must not fail the response,
+            // which would hide the answers or a blocked input.
+            let entries = try? container.decodeIfPresent([ModalityCount].self, forKey: .inputTokenCountsByModality)
+            inputTokenCountsByModality = Self.counts(entries ?? [])
+        }
+
+        /// Returns the token counts for each modality,
+        /// adding the counts of a repeated modality,
+        /// or an empty dictionary if a count is negative or the sum overflows.
+        ///
+        /// Gemini sends one entry for each modality,
+        /// but the client does not rely on it.
+        private static func counts(_ entries: [ModalityCount]) -> [String: Int] {
+            var counts: [String: Int] = [:]
+            for entry in entries {
+                let tokens = entry.tokens ?? 0
+                guard tokens >= 0 else { return [:] }
+                let (sum, overflow) = counts[entry.modality, default: 0].addingReportingOverflow(tokens)
+                guard !overflow else { return [:] }
+                counts[entry.modality] = sum
             }
+            return counts
         }
     }
 

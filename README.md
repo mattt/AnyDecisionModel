@@ -1129,12 +1129,22 @@ options[custom: GeminiDecisionModel.self] = .init(
 let session = DecisionSession(model: GeminiDecisionModel(), state: state, options: options)
 ```
 
-The values are `low`, `medium`, `high`, and, for images only, `ultraHigh`.
+The values are `low`, `medium`, `high`, and `ultraHigh`.
 A resolution applies to every attachment of its kind in the request.
 A kind without a resolution is sent without one, so Gemini uses its default;
 Google documents `medium` as the default for PDF documents.
-Gemini does not accept a resolution for audio.
-The model rejects `ultraHigh` for video or documents before it sends a request.
+
+The options have no audio resolution,
+because Gemini rejects a `resolution` field on an audio block with HTTP 400.
+Gemini also rejects `ultra_high` for a PDF document with HTTP 400,
+so the model rejects a `documentResolution` of `ultraHigh`
+before it sends a request with a document.
+The model rejects a `videoResolution` of `ultraHigh`
+before it sends a request with a video.
+That restriction is this package's choice,
+because Google's guide shows `ultra_high` only for images;
+it has not been checked against Gemini.
+The model checks a resolution only when the request has an attachment of its kind.
 Google documents `resolution` in its examples for `gemini-decision-2`.
 
 Gemini's probabilities and confidence values are returned unchanged,
@@ -1142,8 +1152,11 @@ including the confidence value of a binary answer.
 `gemini-decision-1` clamps the probability of a binary answer to 0.01 through 0.99,
 so its binary answers are never 0 or 1;
 `gemini-decision-2` returns the full range.
-The response usage includes Gemini's input token counts for each modality,
-such as `text` and `image`, in `inputTokenCountsByModality`.
+The response usage includes Gemini's input token counts for each modality
+in `inputTokenCountsByModality`,
+keyed by the modality strings that Gemini sends, such as `text`, `image`, and `audio`.
+Gemini counts the tokens of a PDF document as `image`.
+The dictionary is empty if the counts are missing, malformed, or negative.
 The model does not retry failed requests.
 
 ### Custom backends
