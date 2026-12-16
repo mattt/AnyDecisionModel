@@ -218,19 +218,32 @@ import Foundation
     /// so keys and values never meet the weights of another load.
     /// A lock guards every field,
     /// because calls with different containers don't share a container's lock.
+    ///
     /// Like the session caches of AnyLanguageModel's `MLXLanguageModel`,
-    /// the cache registers under its model's cache key,
-    /// and removing the model from the cache clears it.
+    /// the cache registers under its model's cache key for as long as it lives,
+    /// and every removal of the model from the cache clears it.
+    /// Each clear starts a new generation,
+    /// and a tokenizer or state that a call began to fetch in an earlier generation
+    /// is returned to that call but not kept.
     final class NemotronDecisionStateCache: @unchecked Sendable {
         private struct Weak {
             weak var cache: NemotronDecisionStateCache?
         }
 
-        /// The live caches for each model cache key.
+        /// The caches for each model cache key.
+        /// Entries for released caches are removed whenever the registry changes or is cleared.
         private static let registry = Locked<[String: [Weak]]>([:])
+
+        /// The state of a lookup, which a later store must match.
+        struct Lookup {
+            /// The cached keys and values, or `nil` if the cache has none for the tokens.
+            let layers: [any KVCache]?
+            fileprivate let generation: Int
+        }
 
         private let lock = NSLock()
         private weak var owner: AnyObject?
+        private var generation = 0
         private var tokenizer: (any MLXLMCommon.Tokenizer)?
         private var tokens: [Int] = []
         private var layers: [any KVCache]?
@@ -240,7 +253,7 @@ import Foundation
         init(modelKey: String? = nil) {
             guard let modelKey else { return }
             Self.registry.withLock { registry in
-                registry[modelKey, default: []].removeAll { $0.cache == nil }
+                Self.prune(&registry)
                 registry[modelKey, default: []].append(Weak(cache: self))
             }
         }
@@ -252,59 +265,74 @@ import Foundation
 
         /// Returns the owner's tokenizer, which the cache fetches once for each owner.
         func tokenizer(for container: ModelContainer) async -> any MLXLMCommon.Tokenizer {
-            let cached = lock.withLock {
+            let (cached, generation) = lock.withLock {
                 bind(to: container)
-                return tokenizer
+                return (tokenizer, self.generation)
             }
-            if let tokenizer = cached {
-                return tokenizer
+            if let cached {
+                return cached
             }
             let tokenizer = await container.tokenizer
             lock.withLock {
-                bind(to: container)
-                self.tokenizer = self.tokenizer ?? tokenizer
+                if self.generation == generation, owner === container, self.tokenizer == nil {
+                    self.tokenizer = tokenizer
+                }
             }
             return tokenizer
         }
 
-        /// Returns the keys and values of a state, if the owner filled them for the same tokens.
-        func layers(for tokens: [Int], owner: AnyObject) -> [any KVCache]? {
+        /// Looks up the keys and values of a state that the owner filled for the same tokens.
+        func lookup(_ tokens: [Int], owner: AnyObject) -> Lookup {
             lock.withLock {
                 bind(to: owner)
-                return self.tokens == tokens ? layers : nil
+                return Lookup(layers: self.tokens == tokens ? layers : nil, generation: generation)
             }
         }
 
-        /// Keeps the keys and values of a state that the owner evaluated.
-        func store(_ layers: [any KVCache], for tokens: [Int], owner: AnyObject) {
+        /// Keeps the keys and values of a state that the owner evaluated after a lookup,
+        /// unless the cache was cleared or bound to another owner since the lookup.
+        func store(_ layers: [any KVCache], for tokens: [Int], owner: AnyObject, after lookup: Lookup) {
             lock.withLock {
                 evaluations += 1
-                bind(to: owner)
+                guard generation == lookup.generation, self.owner === owner else { return }
                 self.tokens = tokens
                 self.layers = layers
             }
         }
 
-        /// Drops the tokenizer and the state.
+        /// Drops the tokenizer and the state, and starts a new generation.
         func clear() {
             lock.withLock {
                 owner = nil
-                tokenizer = nil
-                tokens = []
-                layers = nil
+                reset()
             }
         }
 
         /// Clears the caches registered under a model cache key, or every cache if the key is `nil`.
+        ///
+        /// The caches stay registered, so a later removal clears them again.
         static func clearAll(forModelKey modelKey: String?) {
             let caches = registry.withLock { registry in
-                if let modelKey {
-                    return registry.removeValue(forKey: modelKey) ?? []
-                }
-                defer { registry.removeAll() }
-                return registry.values.flatMap { $0 }
+                prune(&registry)
+                return modelKey.map { registry[$0] ?? [] } ?? registry.values.flatMap { $0 }
             }
             caches.forEach { $0.cache?.clear() }
+        }
+
+        /// The number of entries under a model cache key, or under every key,
+        /// including entries for released caches that haven't been removed yet.
+        static func registrationCount(forModelKey modelKey: String?) -> Int {
+            registry.withLock { registry in
+                modelKey.map { registry[$0]?.count ?? 0 } ?? registry.values.map(\.count).reduce(0, +)
+            }
+        }
+
+        /// Removes the entries of released caches under every key, and keys with no entries.
+        private static func prune(_ registry: inout [String: [Weak]]) {
+            for key in Array(registry.keys) {
+                registry[key]?.removeAll { $0.cache == nil }
+                if registry[key]?.isEmpty == true { registry[key] = nil }
+            }
         }
 
         /// Binds the cache to an owner, and drops what it holds for any other owner.
@@ -315,6 +343,13 @@ import Foundation
         private func bind(to newOwner: AnyObject) {
             guard owner !== newOwner else { return }
             owner = newOwner
+            reset()
+        }
+
+        /// Drops the tokenizer and the state, and starts a new generation.
+        /// The lock must be held.
+        private func reset() {
+            generation += 1
             tokenizer = nil
             tokens = []
             layers = nil
@@ -507,14 +542,15 @@ import Foundation
             owner: AnyObject,
             model: any LanguageModel
         ) throws -> [any KVCache] {
-            if let layers = stateCache.layers(for: tokens, owner: owner) {
+            let lookup = stateCache.lookup(tokens, owner: owner)
+            if let layers = lookup.layers {
                 return layers
             }
             try Task.checkCancellation()
             let cache = try emptyCache(for: model)
             _ = try forward(tokens, cache: cache, model: model)
             eval(cache.flatMap(\.state))
-            stateCache.store(cache, for: tokens, owner: owner)
+            stateCache.store(cache, for: tokens, owner: owner, after: lookup)
             return cache
         }
 

@@ -349,8 +349,10 @@ import Foundation
 
         /// Removes this model's weights from the shared cache.
         ///
-        /// Existing sessions keep their loaded weights until they are released.
-        /// Sessions of a Nemotron Decision model drop their state's keys and values.
+        /// Requests in progress keep the weights until they finish.
+        /// A session's next request loads the weights again.
+        /// Sessions of a Nemotron Decision model drop their state's keys and values,
+        /// and a state that a request filled before the removal isn't kept.
         public func removeFromCache() {
             containerCache.remove(cacheKey)
             NemotronDecisionStateCache.clearAll(forModelKey: cacheKey)
