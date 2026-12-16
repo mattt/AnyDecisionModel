@@ -61,8 +61,17 @@ public struct Binary: Hashable, Sendable {
     ///
     /// Local models report `1 - H(p) / \log 2`,
     /// where _p_ is the distribution of "yes" and "no".
-    /// Remote backends report the value that the server sends.
+    /// Remote backends report the value that the server sends,
+    /// or `nil` if the server sends none or sends `null`.
     /// This measures concentration, not the probability that the answer is correct.
+    ///
+    /// A session accepts a finite value from -0.01 through 1.01,
+    /// the range from 0 to 1 with the tolerance of the other confidence values,
+    /// and keeps it unchanged.
+    /// A value outside that range fails the whole batch
+    /// with ``DecisionError/invalidResponse(_:)``,
+    /// and a value that is not a number fails it with a ``DecisionError/Kind/decodingError`` error,
+    /// even for a caller that reads only the probability.
     public var confidence: Double?
 
     /// Creates the result of a binary question.
