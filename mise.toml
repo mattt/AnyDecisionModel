@@ -49,6 +49,11 @@ description = "Run the library tests with Liquid AI d1 integration tests (downlo
 env = { ENABLE_MLX_D1_TESTS = "1" }
 run = "mise run _swift:mlx -- test --traits MLX"
 
+[tasks."test:mlx:nemotron"]
+description = "Run the library tests with Nemotron Decision integration tests (set MLX_NEMOTRON_MODEL_DIRECTORY to an 8-bit MLX conversion)"
+env = { ENABLE_MLX_NEMOTRON_TESTS = "1" }
+run = "mise run _swift:mlx -- test --traits MLX"
+
 [tasks."test:coreai"]
 description = "Run the library tests with Core AI integration tests (downloads Qwen3 0.6B)"
 env = { ENABLE_COREAI_TESTS = "1" }

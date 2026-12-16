@@ -16,6 +16,13 @@ import Foundation
     /// Set `ENABLE_MLX_D1_TESTS=1` to run them. They download d1-3B 8-bit (3.72 GB).
     let shouldRunMLXD1Tests = isMLXEnabled(by: "ENABLE_MLX_D1_TESTS")
 
+    /// Whether tests that run NVIDIA's Nemotron 3.5 Decision 8B are enabled.
+    ///
+    /// Set `ENABLE_MLX_NEMOTRON_TESTS=1` to run them,
+    /// and `MLX_NEMOTRON_MODEL_DIRECTORY` to an 8-bit MLX conversion of the model
+    /// that has the checkpoint's decision and tokenizer files.
+    let shouldRunMLXNemotronTests = isMLXEnabled(by: "ENABLE_MLX_NEMOTRON_TESTS")
+
     private func isMLXEnabled(by variable: String) -> Bool {
         #if arch(arm64)
             guard ProcessInfo.processInfo.environment[variable] != nil else { return false }
