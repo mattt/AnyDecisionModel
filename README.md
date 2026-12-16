@@ -76,6 +76,8 @@ and [OpenRouter](https://openrouter.ai/docs/api/api-reference/alphadecisions/sub
 at `/api/alpha/decisions`, which its documentation marks as alpha.
 The package is not tested against them.
 To try one, set the path and limits of the [System One](#system-one) backend.
+[NVIDIA Nemotron 3.5 Decision](#nvidia-nemotron-35-decision)
+shows a configuration for vLLM and SGLang.
 
 The package has no backend for two other interfaces:
 OpenAI's [Decisions API](https://developers.openai.com/api/reference/go/resources/decisions/index.md),
@@ -771,6 +773,60 @@ The model does not send TypeSafe's `assets` form of images,
 audio or video, or images in question instructions,
 and it does not ask `box` questions.
 `SystemOneDecisionModel.jev(…)` and `SystemOneDecisionModel.ollama(…)` send no image attachments.
+
+#### NVIDIA Nemotron 3.5 Decision
+
+[NVIDIA Nemotron 3.5 Decision](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16)
+is an 8B decision model,
+which vLLM, SGLang, and `transformers serve` answer at `/v1/systemone`.
+For vLLM or SGLang,
+pass the server's URL, the model ID, and the limits of the checkpoint's `decision.json`:
+
+```swift
+let model = try SystemOneDecisionModel(
+    baseURL: URL(string: "http://127.0.0.1:8000")!,
+    modelID: "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16",
+    capabilities: DecisionCapabilities(
+        maximumQuestions: 512,
+        maximumChoiceOptions: 256,
+        maximumScoreLevels: 256,
+        probabilitySource: .native
+    )
+)
+```
+
+By default, the server reads each question with its own copy of the state,
+which the model card calls accuracy mode.
+vLLM and SGLang also have a throughput mode,
+which reads the state once for all the questions in a request.
+In that mode, the state can't attend to the questions, so answers can change.
+To use throughput mode for every request, add this field to `extraBody`:
+
+```swift
+extraBody: ["read_kwargs": ["decision_attention_layout": "state_sees_no_questions"]]
+```
+
+To use it for one request,
+set the same field in `options[custom: SystemOneDecisionModel.self]`.
+The package has no preset for this model,
+because the limits and the mode depend on the server:
+
+- `transformers serve` 5.23 accepts at most 64 questions,
+  and at most 26 options or levels in a question,
+  so pass `maximumQuestions: 64`, `maximumChoiceOptions: 26`, and `maximumScoreLevels: 26`.
+  It rejects `read_kwargs`, so it has accuracy mode only.
+  It also rejects a JSON state that is a number, a Boolean, or `null`.
+- Each server also limits the tokens in one read,
+  such as vLLM's `--max-model-len`.
+  The model can't check this limit before it sends a request.
+
+An option without a description is sent with a `null` meaning,
+which the checkpoint's `decision_utils.py` writes into the prompt as `null`,
+and which vLLM documents for a choice without a description.
+The checkpoint reads text and JSON only,
+so don't set an image encoding.
+The tests check the request bytes and a response that follows vLLM's documentation;
+no server has been run against them.
 
 ### Gemini
 
