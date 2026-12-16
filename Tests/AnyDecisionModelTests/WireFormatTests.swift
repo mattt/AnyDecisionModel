@@ -73,7 +73,7 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         case .ollamaFactory, .ollama:
             expected = #"{"model":"nimble","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
         case .gemini:
-            expected = #"{"input":"The checkout is down.","model":"gemini-decision-1","questions":\#(geminiQuestions)}"#
+            expected = #"{"input":"The checkout is down.","model":"gemini-decision-2","questions":\#(geminiQuestions)}"#
             let decoder = JSONDecoder()
             let decoded = try decoder.decode(JSONValue.self, from: body)
             #expect(

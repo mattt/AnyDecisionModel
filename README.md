@@ -1067,7 +1067,23 @@ let session = DecisionSession(model: model, state: .text(ticket))
 let urgent = try await session.probability(of: "Does this convey urgency?")
 ```
 
-The model defaults to `gemini-decision-1`.
+The model defaults to `gemini-decision-2`,
+which Google released in preview on December 15, 2026.
+To keep the earlier model, pass its identifier:
+
+```swift
+let model = GeminiDecisionModel(modelID: "gemini-decision-1")
+```
+
+Google says that the upgrade
+["isn't a drop-in swap for thresholded logic"](https://aistudio.google.com/docs/decisions-api).
+Decision 2 returns binary probabilities from 0 through 1,
+and its score confidence reflects how closely the level probabilities
+cluster around the score,
+in place of the largest level probability.
+Recalibrate the thresholds that you tuned for `gemini-decision-1`
+on labeled data before you switch.
+
 A text state is sent as the input text,
 and a JSON state is sent as compact JSON text with sorted keys.
 A request can have at most 1,000 questions,
@@ -1100,10 +1116,34 @@ The model rejects an empty input, including text with only whitespace,
 and an attachment with no data.
 Only Gemini checks the context window and the sizes of files at URLs.
 
+Gemini reads images, videos, and PDF documents at a resolution that you can choose.
+A higher resolution uses more input tokens.
+Set a resolution for each kind of attachment in the Gemini custom options:
+
+```swift
+var options = DecisionOptions()
+options[custom: GeminiDecisionModel.self] = .init(
+    imageResolution: .high,
+    documentResolution: .low
+)
+let session = DecisionSession(model: GeminiDecisionModel(), state: state, options: options)
+```
+
+The values are `low`, `medium`, `high`, and, for images only, `ultraHigh`.
+A resolution applies to every attachment of its kind in the request.
+A kind without a resolution is sent without one, so Gemini uses its default;
+Google documents `medium` as the default for PDF documents.
+Gemini does not accept a resolution for audio.
+The model rejects `ultraHigh` for video or documents before it sends a request.
+Google documents `resolution` in its examples for `gemini-decision-2`.
+
 Gemini's probabilities and confidence values are returned unchanged,
 including the confidence value of a binary answer.
-Gemini clamps the probability of a binary answer to 0.01 through 0.99,
-so a binary answer is never 0 or 1.
+`gemini-decision-1` clamps the probability of a binary answer to 0.01 through 0.99,
+so its binary answers are never 0 or 1;
+`gemini-decision-2` returns the full range.
+The response usage includes Gemini's input token counts for each modality,
+such as `text` and `image`, in `inputTokenCountsByModality`.
 The model does not retry failed requests.
 
 ### Custom backends

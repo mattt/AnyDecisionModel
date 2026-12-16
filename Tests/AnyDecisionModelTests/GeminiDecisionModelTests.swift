@@ -18,18 +18,60 @@ private func makeModel(
     )
 }
 
-/// Sends questions through a Gemini model and returns the request body.
-private func requestBody(
+/// Sends questions through a Gemini model and returns the raw request body.
+private func requestData(
+    model: ((StubURLProtocol.Host) -> GeminiDecisionModel)? = nil,
     state: DecisionState = "state",
-    questions: [Question]
-) async throws -> [String: Any] {
+    questions: [Question],
+    options: DecisionOptions = DecisionOptions()
+) async throws -> Data {
     let host = StubURLProtocol.Host()
     // The response has no answers, so the call throws after the request is recorded.
     host.enqueue(json: #"{"answers": {}}"#)
-    _ = try? await DecisionSession(model: makeModel(host), state: state).decide(questions)
-    let recorded = try #require(host.recorded.first)
-    return try #require(try JSONSerialization.jsonObject(with: recorded.body) as? [String: Any])
+    let model = model?(host) ?? makeModel(host)
+    _ = try? await DecisionSession(model: model, state: state, options: options).decide(questions)
+    return try #require(host.recorded.first).body
 }
+
+/// Sends questions through a Gemini model and returns the request body.
+private func requestBody(
+    state: DecisionState = "state",
+    questions: [Question],
+    options: DecisionOptions = DecisionOptions()
+) async throws -> [String: Any] {
+    let data = try await requestData(state: state, questions: questions, options: options)
+    return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+}
+
+/// Returns JSON text with sorted keys and no whitespace.
+///
+/// The model encodes without sorted keys,
+/// so the order of its keys depends on hashing and changes between runs.
+/// Tests compare request bodies in this form.
+private func canonicalJSON(_ data: Data) throws -> String {
+    let object = try JSONSerialization.jsonObject(with: data)
+    let sorted = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    return String(decoding: sorted, as: UTF8.self)
+}
+
+/// A state with text and one attachment of each kind.
+private let mixedState = DecisionState.segments([
+    .text("Look:"),
+    .attachment(DecisionState.Attachment(imageData: Data([1, 2]), mimeType: "image/png")),
+    .attachment(DecisionState.Attachment(audioData: Data([3]), mimeType: "audio/wav")),
+    .attachment(DecisionState.Attachment(videoURL: URL(string: "https://example.com/v.mp4")!, mimeType: "video/mp4")),
+    .attachment(DecisionState.Attachment(documentData: Data([4]))),
+])
+
+/// The request body for ``mixedState`` and one binary question, in canonical form,
+/// as version 0.11 sends it with a model identifier in place of `MODEL`.
+private let mixedStateBody =
+    #"{"input":[{"text":"Look:","type":"text"},"#
+    + #"{"data":"AQI=","mime_type":"image/png","type":"image"},"#
+    + #"{"data":"Aw==","mime_type":"audio/wav","type":"audio"},"#
+    + #"{"mime_type":"video/mp4","type":"video","uri":"https://example.com/v.mp4"},"#
+    + #"{"data":"BA==","mime_type":"application/pdf","type":"document"}],"#
+    + #""model":"MODEL","questions":{"0":{"instructions":"Urgent?","type":"noul"}}}"#
 
 private func requestQuestion(_ question: Question) async throws -> [String: Any] {
     let body = try await requestBody(questions: [question])
@@ -87,7 +129,7 @@ struct GeminiDecisionModelTests {
         #expect(headers["content-type"] == "application/json")
 
         let body = try #require(try JSONSerialization.jsonObject(with: recorded.body) as? [String: Any])
-        #expect(body["model"] as? String == "gemini-decision-1")
+        #expect(body["model"] as? String == "gemini-decision-2")
         #expect(body["input"] as? String == "A 6 sided die rolled a 3.")
         #expect(body["state"] == nil)
     }
@@ -173,8 +215,15 @@ struct GeminiDecisionModelTests {
             .score(instructions: "Anger?", levels: angerLevels),
         ])
 
-        #expect(response.modelID == "gemini-decision-1")
-        #expect(response.usage == DecisionSession.Usage(inputTokenCount: 512, outputTokenCount: 0))
+        #expect(response.modelID == "gemini-decision-2")
+        #expect(
+            response.usage
+                == DecisionSession.Usage(
+                    inputTokenCount: 512,
+                    outputTokenCount: 0,
+                    inputTokenCountsByModality: ["text": 512]
+                )
+        )
         #expect(
             response.answers == [
                 .binary(Binary(probability: 0.93, confidence: 0.93)),
@@ -190,6 +239,55 @@ struct GeminiDecisionModelTests {
             ]
         )
         #expect(response.diagnostics.isEmpty)
+    }
+
+    @Test func decodesUsageByModality() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"answers": {"0": {"type": "noul", "noul": 0.5, "confidence": 0.5}},
+                 "usage": {"total_input_tokens": 900,
+                           "input_tokens_by_modality": [
+                             {"modality": "text", "tokens": 120},
+                             {"modality": "image", "tokens": 520},
+                             {"modality": "audio", "tokens": 200},
+                             {"modality": "image", "tokens": 60}
+                           ],
+                           "total_output_tokens": 0,
+                           "total_tokens": 900}}
+                """
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+        let response = try await session.decide([.binary(instructions: "x")])
+        #expect(response.usage.inputTokenCount == 900)
+        #expect(response.usage.outputTokenCount == 0)
+        // Gemini lists a modality once, but repeated entries are added.
+        #expect(response.usage.inputTokenCountsByModality == ["text": 120, "image": 580, "audio": 200])
+    }
+
+    @Test func usageWithoutModalitiesHasEmptyDictionary() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"answers": {"0": {"type": "noul", "noul": 0.5, "confidence": 0.5}},
+                 "usage": {"total_input_tokens": 12, "total_output_tokens": 0, "total_tokens": 12}}
+                """
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+        let response = try await session.decide([.binary(instructions: "x")])
+        #expect(response.usage == DecisionSession.Usage(inputTokenCount: 12, outputTokenCount: 0))
+    }
+
+    /// Gemini Decision 2 returns binary probabilities from 0 through 1, without the clamp of Decision 1.
+    @Test(arguments: [0.0, 1.0])
+    func decodesBinaryProbabilityAtTheEndsOfTheRange(probability: Double) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"answers": {"0": {"type": "noul", "noul": \#(probability), "confidence": 1.0}}}"#
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+        let answer = try await session.decide(.binary(instructions: "x"))
+        #expect(answer == .binary(Binary(probability: probability, confidence: 1.0)))
     }
 
     @Test func missingUsageDecodesAsZero() async throws {
@@ -712,6 +810,100 @@ struct GeminiDecisionModelTests {
         )
     }
 
+    @Test func requestForExistingCallersChangesOnlyTheModelID() async throws {
+        let data = try await requestData(state: mixedState, questions: [.binary(instructions: "Urgent?")])
+        #expect(
+            try canonicalJSON(data) == mixedStateBody.replacingOccurrences(of: "MODEL", with: "gemini-decision-2")
+        )
+    }
+
+    @Test func pinnedDecisionOneModelSendsTheVersionZeroElevenRequest() async throws {
+        let data = try await requestData(
+            model: { host in
+                GeminiDecisionModel(
+                    baseURL: host.baseURL,
+                    apiKey: "test-key",
+                    modelID: "gemini-decision-1",
+                    session: StubURLProtocol.makeSession()
+                )
+            },
+            state: mixedState,
+            questions: [.binary(instructions: "Urgent?")]
+        )
+        #expect(
+            try canonicalJSON(data) == mixedStateBody.replacingOccurrences(of: "MODEL", with: "gemini-decision-1")
+        )
+    }
+
+    @Test func emptyCustomOptionsSendNoResolution() async throws {
+        var options = DecisionOptions()
+        options[custom: GeminiDecisionModel.self] = .init()
+        let data = try await requestData(
+            state: mixedState,
+            questions: [.binary(instructions: "Urgent?")],
+            options: options
+        )
+        #expect(
+            try canonicalJSON(data) == mixedStateBody.replacingOccurrences(of: "MODEL", with: "gemini-decision-2")
+        )
+    }
+
+    @Test func sendsResolutionForEachKindExceptAudio() async throws {
+        var options = DecisionOptions()
+        options[custom: GeminiDecisionModel.self] = .init(
+            imageResolution: .ultraHigh,
+            videoResolution: .low,
+            documentResolution: .medium
+        )
+        let data = try await requestData(
+            state: mixedState,
+            questions: [.binary(instructions: "Urgent?")],
+            options: options
+        )
+        let expected =
+            #"{"input":[{"text":"Look:","type":"text"},"#
+            + #"{"data":"AQI=","mime_type":"image/png","resolution":"ultra_high","type":"image"},"#
+            + #"{"data":"Aw==","mime_type":"audio/wav","type":"audio"},"#
+            + #"{"mime_type":"video/mp4","resolution":"low","type":"video","uri":"https://example.com/v.mp4"},"#
+            + #"{"data":"BA==","mime_type":"application/pdf","resolution":"medium","type":"document"}],"#
+            + #""model":"gemini-decision-2","questions":{"0":{"instructions":"Urgent?","type":"noul"}}}"#
+        #expect(try canonicalJSON(data) == expected)
+    }
+
+    @Test func sendsResolutionOnlyForTheKindsItSets() async throws {
+        var options = DecisionOptions()
+        options[custom: GeminiDecisionModel.self] = .init(imageResolution: .high)
+        let body = try await requestBody(
+            state: mixedState,
+            questions: [.binary(instructions: "Urgent?")],
+            options: options
+        )
+        let input = try #require(body["input"] as? [[String: String]])
+        #expect(input.map { $0["resolution"] } == [nil, "high", nil, nil, nil])
+    }
+
+    @Test(
+        arguments: [
+            GeminiDecisionModel.CustomOptions(videoResolution: .ultraHigh),
+            GeminiDecisionModel.CustomOptions(documentResolution: .ultraHigh),
+        ]
+    )
+    func rejectsUltraHighResolutionForVideoAndDocumentsBeforeRequest(
+        custom: GeminiDecisionModel.CustomOptions
+    ) async throws {
+        let host = StubURLProtocol.Host()
+        var options = DecisionOptions()
+        options[custom: GeminiDecisionModel.self] = custom
+        let session = DecisionSession(model: makeModel(host), state: mixedState, options: options)
+        do {
+            _ = try await session.probability(of: "Urgent?")
+            Issue.record("Expected an error.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .unsupportedOption)
+        }
+        #expect(host.recorded.isEmpty)
+    }
+
     @Test func sendsNormalizedMIMEType() async throws {
         let body = try await requestBody(
             state: .segments([
@@ -738,7 +930,8 @@ struct GeminiDecisionModelTests {
         let model = GeminiDecisionModel(apiKey: "secret-value")
         #expect(!String(describing: model).contains("secret-value"))
         #expect(!String(reflecting: model).contains("secret-value"))
-        #expect(model.modelID == "gemini-decision-1")
+        #expect(model.modelID == "gemini-decision-2")
+        #expect(GeminiDecisionModel.defaultModelID == "gemini-decision-2")
         #expect(model.baseURL == URL(string: "https://generativelanguage.googleapis.com")!)
     }
 }
@@ -766,7 +959,8 @@ struct GeminiDecisionModelLiveTests {
             Issue.record("Expected a binary answer.")
             return
         }
-        #expect((0.01 ... 0.99).contains(binary.probability))
+        // Gemini Decision 2 returns probabilities from 0 through 1.
+        #expect((0 ... 1).contains(binary.probability))
         #expect(response.usage.inputTokenCount > 0)
     }
 

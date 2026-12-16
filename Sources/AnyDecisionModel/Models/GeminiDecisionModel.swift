@@ -8,7 +8,12 @@ import Foundation
 ///
 /// The model sends each batch to `POST /v1beta/decisions`
 /// and returns Gemini's probabilities and confidence values unchanged.
-/// Gemini clamps the probability of a binary answer to 0.01 through 0.99.
+/// The default model is `gemini-decision-2`,
+/// which returns binary probabilities from 0 through 1.
+/// `gemini-decision-1` clamps the probability of a binary answer
+/// to 0.01 through 0.99.
+/// The two models also compute score confidence differently,
+/// so thresholds tuned for one model need recalibration for the other.
 ///
 /// By default, the API key comes from the `GEMINI_API_KEY` environment variable.
 /// The key is sent only in the `x-goog-api-key` header
@@ -27,6 +32,15 @@ import Foundation
 /// Gemini joins adjacent text blocks with no separator,
 /// so the model joins adjacent text segments with a newline
 /// and sends them as one block.
+///
+/// Set ``CustomOptions`` to choose the resolution
+/// at which Gemini reads image, video, and PDF attachments:
+///
+/// ```swift
+/// var options = DecisionOptions()
+/// options[custom: GeminiDecisionModel.self] = .init(imageResolution: .high)
+/// let session = DecisionSession(model: model, state: state, options: options)
+/// ```
 public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// The default API base URL.
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com")!
@@ -46,7 +60,11 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// The API base URL.
     public let baseURL: URL
 
-    /// The Gemini decision model identifier, such as `gemini-decision-1`.
+    /// The default model identifier.
+    public static let defaultModelID = "gemini-decision-2"
+
+    /// The Gemini decision model identifier,
+    /// such as `gemini-decision-2` or `gemini-decision-1`.
     public let modelID: String
 
     private let tokenProvider: @Sendable () -> String?
@@ -59,12 +77,14 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     ///   - apiKey: The API key, or a closure that returns it.
     ///     Defaults to the value of `GEMINI_API_KEY`.
     ///   - modelID: The Gemini decision model identifier.
+    ///     Defaults to `gemini-decision-2`.
+    ///     Pass `gemini-decision-1` to keep the earlier model.
     ///   - session: The URL session for requests.
     public init(
         baseURL: URL = defaultBaseURL,
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? =
             GeminiDecisionModel.environmentAPIKey(),
-        modelID: String = "gemini-decision-1",
+        modelID: String = defaultModelID,
         session: URLSession = URLSession(configuration: .default)
     ) {
         self.baseURL = baseURL
@@ -113,12 +133,14 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             let state = request.state
             try GeminiDecisionModel.check(state)
             try GeminiDecisionModel.check(questions)
+            let options = request.options[custom: GeminiDecisionModel.self] ?? CustomOptions()
+            try options.check()
 
             // Gemini keys questions and answers by identifier. Use each question's position.
             let keys = questions.indices.map(String.init)
             let request = GeminiRequest(
                 model: model.modelID,
-                input: try GeminiInput(state),
+                input: try GeminiInput(state, options: options),
                 questions: Dictionary(
                     uniqueKeysWithValues: zip(keys, questions.map { SystemOneQuestion($0, dialect: .gemini) })
                 )
@@ -141,7 +163,8 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
                 answers: answers,
                 usage: DecisionSession.Usage(
                     inputTokenCount: response.usage?.inputTokenCount ?? 0,
-                    outputTokenCount: response.usage?.outputTokenCount ?? 0
+                    outputTokenCount: response.usage?.outputTokenCount ?? 0,
+                    inputTokenCountsByModality: response.usage?.inputTokenCountsByModality ?? [:]
                 )
             )
         }
@@ -398,6 +421,94 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     ]
 }
 
+// MARK: - Custom options
+
+extension GeminiDecisionModel {
+    /// The resolution at which Gemini reads an image, a video, or a PDF document.
+    ///
+    /// A higher resolution uses more input tokens.
+    /// Google documents `medium` as the default for PDF documents.
+    public enum MediaResolution: String, Hashable, Sendable, CaseIterable {
+        /// A low resolution, which uses the fewest tokens.
+        case low
+
+        /// A medium resolution.
+        case medium
+
+        /// A high resolution.
+        case high
+
+        /// The highest resolution, for images only.
+        case ultraHigh = "ultra_high"
+    }
+
+    /// Request options for a Gemini decision model.
+    ///
+    /// Set them with ``DecisionOptions/subscript(custom:)``.
+    /// A resolution applies to every attachment of its kind in the request.
+    /// A `nil` resolution sends no `resolution` field,
+    /// so Gemini uses its default.
+    /// Gemini does not accept a resolution for audio.
+    public struct CustomOptions: CustomDecisionOptions {
+        /// The resolution for image attachments.
+        public var imageResolution: MediaResolution?
+
+        /// The resolution for video attachments.
+        ///
+        /// Gemini does not accept ``MediaResolution/ultraHigh`` for video.
+        public var videoResolution: MediaResolution?
+
+        /// The resolution for PDF document attachments.
+        ///
+        /// Gemini does not accept ``MediaResolution/ultraHigh`` for documents.
+        public var documentResolution: MediaResolution?
+
+        /// Creates request options.
+        ///
+        /// - Parameters:
+        ///   - imageResolution: The resolution for image attachments.
+        ///   - videoResolution: The resolution for video attachments.
+        ///   - documentResolution: The resolution for PDF document attachments.
+        public init(
+            imageResolution: MediaResolution? = nil,
+            videoResolution: MediaResolution? = nil,
+            documentResolution: MediaResolution? = nil
+        ) {
+            self.imageResolution = imageResolution
+            self.videoResolution = videoResolution
+            self.documentResolution = documentResolution
+        }
+
+        /// Returns the resolution to send for an attachment of a kind,
+        /// or `nil` to send none.
+        func resolution(for kind: DecisionState.Attachment.Kind) -> MediaResolution? {
+            switch kind {
+            case .image: imageResolution
+            case .video: videoResolution
+            case .document: documentResolution
+            case .audio: nil
+            }
+        }
+
+        /// Checks the options before a request is sent.
+        ///
+        /// - Throws: ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
+        ///   if a video or document resolution is ``MediaResolution/ultraHigh``.
+        func check() throws {
+            if videoResolution == .ultraHigh {
+                throw DecisionError.unsupportedOption(
+                    "Gemini accepts the ultra_high resolution for images only, not video."
+                )
+            }
+            if documentResolution == .ultraHigh {
+                throw DecisionError.unsupportedOption(
+                    "Gemini accepts the ultra_high resolution for images only, not documents."
+                )
+            }
+        }
+    }
+}
+
 // MARK: - Wire format
 
 /// A batch decision request in the Gemini Decisions API wire format.
@@ -421,7 +532,11 @@ enum GeminiInput: Encodable, Equatable {
     /// A content block.
     enum Block: Encodable, Equatable {
         case text(String)
-        case media(type: String, source: DecisionState.Attachment.Source)
+        case media(
+            type: String,
+            source: DecisionState.Attachment.Source,
+            resolution: GeminiDecisionModel.MediaResolution? = nil
+        )
 
         private enum CodingKeys: String, CodingKey {
             case type
@@ -429,6 +544,7 @@ enum GeminiInput: Encodable, Equatable {
             case data
             case uri
             case mimeType = "mime_type"
+            case resolution
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -437,8 +553,9 @@ enum GeminiInput: Encodable, Equatable {
             case .text(let text):
                 try container.encode("text", forKey: .type)
                 try container.encode(text, forKey: .text)
-            case .media(let type, let source):
+            case .media(let type, let source, let resolution):
                 try container.encode(type, forKey: .type)
+                try container.encodeIfPresent(resolution?.rawValue, forKey: .resolution)
                 switch source {
                 case .data(let data, let mimeType):
                     try container.encode(data.base64EncodedString(), forKey: .data)
@@ -457,7 +574,9 @@ enum GeminiInput: Encodable, Equatable {
     /// A state with attachments is an array of content blocks,
     /// with adjacent text segments joined by a newline into one block
     /// and empty text segments left out.
-    init(_ state: DecisionState) throws {
+    /// An image, video, or document block has the resolution
+    /// that `options` sets for its kind, if any.
+    init(_ state: DecisionState, options: GeminiDecisionModel.CustomOptions = .init()) throws {
         guard case .segments(let segments) = state, !state.attachments.isEmpty else {
             self = .text(try state.textOrJSONValue().promptText)
             return
@@ -479,7 +598,13 @@ enum GeminiInput: Encodable, Equatable {
                 }
             case .attachment(let attachment):
                 flushText()
-                blocks.append(.media(type: attachment.kind.rawValue, source: attachment.source))
+                blocks.append(
+                    .media(
+                        type: attachment.kind.rawValue,
+                        source: attachment.source,
+                        resolution: options.resolution(for: attachment.kind)
+                    )
+                )
             }
         }
         flushText()
@@ -515,15 +640,32 @@ struct GeminiResponse: Decodable {
         var inputTokenCount: Int
         var outputTokenCount: Int
 
+        /// The input tokens for each modality, such as `text` or `image`.
+        ///
+        /// Gemini sends an array of entries with a modality and a token count.
+        /// The counts of repeated modalities are added.
+        var inputTokenCountsByModality: [String: Int]
+
+        private struct ModalityCount: Decodable {
+            var modality: String
+            var tokens: Int?
+        }
+
         private enum CodingKeys: String, CodingKey {
             case inputTokenCount = "total_input_tokens"
             case outputTokenCount = "total_output_tokens"
+            case inputTokenCountsByModality = "input_tokens_by_modality"
         }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             inputTokenCount = try container.decodeIfPresent(Int.self, forKey: .inputTokenCount) ?? 0
             outputTokenCount = try container.decodeIfPresent(Int.self, forKey: .outputTokenCount) ?? 0
+            let modalities =
+                try container.decodeIfPresent([ModalityCount].self, forKey: .inputTokenCountsByModality) ?? []
+            inputTokenCountsByModality = modalities.reduce(into: [:]) { counts, entry in
+                counts[entry.modality, default: 0] += entry.tokens ?? 0
+            }
         }
     }
 
