@@ -68,14 +68,14 @@ import Testing
     /// Returns the probabilities in an answer as a flat array, in answer order.
     private func probabilities(_ answer: Answer, options: [ChoiceOption] = departments) -> [Double] {
         switch answer {
-        case .binary(let probability): return [probability, 1 - probability]
-        case .choice(_, let probabilities, _): return options.map { probabilities[$0.name] ?? .nan }
-        case .score(_, let probabilities, _, _): return probabilities
+        case .binary(let answer): return [answer.probability, 1 - answer.probability]
+        case .choice(let choice): return options.map { choice.probability(of: $0.name) }
+        case .score(let score): return score.probabilities
         }
     }
 
     private func options(of question: Question) -> [ChoiceOption] {
-        if case .choice(_, let options) = question { return options }
+        if case .choice(let question) = question { return question.options }
         return []
     }
 

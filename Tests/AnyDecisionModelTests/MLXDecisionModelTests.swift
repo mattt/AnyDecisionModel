@@ -113,9 +113,9 @@ import Testing
     /// Returns the probabilities in an answer as a flat array, in option or level order.
     private func probabilities(_ answer: Answer, options: [ChoiceOption] = departments) -> [Double] {
         switch answer {
-        case .binary(let probability): return [probability]
-        case .choice(_, let probabilities, _): return options.map { probabilities[$0.name] ?? .nan }
-        case .score(_, let probabilities, _, _): return probabilities
+        case .binary(let answer): return [answer.probability]
+        case .choice(let choice): return options.map { choice.probability(of: $0.name) }
+        case .score(let score): return score.probabilities
         }
     }
 
@@ -232,11 +232,11 @@ import Testing
             // With rotation debiasing, every option appears in every position,
             // but the rotations differ, so allow a wider tolerance.
             expectClose(probabilities(forward), probabilities(reversed), tolerance: 0.05)
-            guard case .choice(_, let distribution, _) = forward else {
+            guard case .choice(let choice) = forward else {
                 Issue.record("Expected a choice answer.")
                 return
             }
-            #expect(abs(distribution.values.reduce(0, +) - 1) < 1e-6)
+            #expect(abs(choice.distribution.map(\.probability).reduce(0, +) - 1) < 1e-6)
         }
 
         @Test(arguments: [false, true])

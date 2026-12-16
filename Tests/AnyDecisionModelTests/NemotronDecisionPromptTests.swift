@@ -690,11 +690,11 @@ struct NemotronDecisionPromptTests {
             configuration: configuration,
             calibration: nil
         )
-        guard case .binary(let probability) = answer else {
+        guard case .binary(let binary) = answer else {
             Issue.record("The answer is not binary.")
             return
         }
-        #expect(abs(probability - 0.75) < 1e-12)
+        #expect(abs(binary.probability - 0.75) < 1e-12)
     }
 
     @Test func choiceAndScoreAnswersAreASoftmaxOverTheCodes() throws {
@@ -711,13 +711,13 @@ struct NemotronDecisionPromptTests {
             configuration: configuration,
             calibration: nil
         )
-        guard case .choice(let selected, let probabilities, _) = answer else {
+        guard case .choice(let selected) = answer else {
             Issue.record("The answer is not a choice.")
             return
         }
-        #expect(selected == "z")
-        #expect(abs((probabilities["x"] ?? 0) - 0.125) < 1e-12)
-        #expect(abs((probabilities["z"] ?? 0) - 0.625) < 1e-12)
+        #expect(selected.value == "z")
+        #expect(abs(selected.probability(of: "x") - 0.125) < 1e-12)
+        #expect(abs(selected.probability(of: "z") - 0.625) < 1e-12)
 
         let score = Question.score(instructions: "S", levels: ["a", "b", "c"])
         let scored = NemotronDecisionPrompt.answer(
@@ -727,11 +727,11 @@ struct NemotronDecisionPromptTests {
             configuration: configuration,
             calibration: nil
         )
-        guard case .score(_, let levels, _, _) = scored else {
+        guard case .score(let result) = scored else {
             Issue.record("The answer is not a score.")
             return
         }
-        #expect(zip(levels, [0.125, 0.25, 0.625]).allSatisfy { abs($0 - $1) < 1e-12 })
+        #expect(zip(result.probabilities, [0.125, 0.25, 0.625]).allSatisfy { abs($0 - $1) < 1e-12 })
     }
 
     @Test func calibrationTemperatureAppliesAfterTheCheckpointTemperature() throws {
@@ -744,10 +744,10 @@ struct NemotronDecisionPromptTests {
             configuration: configuration,
             calibration: Calibration(temperature: 2)
         )
-        guard case .binary(let probability) = answer else {
+        guard case .binary(let binary) = answer else {
             Issue.record("The answer is not binary.")
             return
         }
-        #expect(abs(probability - 0.75) < 1e-12)
+        #expect(abs(binary.probability - 0.75) < 1e-12)
     }
 }

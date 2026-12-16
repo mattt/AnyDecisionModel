@@ -232,14 +232,16 @@ public struct DecisionCapabilities: Hashable, Sendable {
         switch question {
         case .binary:
             break
-        case .choice(_, let options):
+        case .choice(let question):
+            let options = question.options
             if let maximum = maximumChoiceOptions, options.count > maximum {
                 throw DecisionError.unsupportedQuestion(
                     index: index,
                     reason: "The model supports at most \(maximum) choice options, not \(options.count)."
                 )
             }
-        case .score(_, let levels):
+        case .score(let question):
+            let levels = question.levels
             if let maximum = maximumScoreLevels, levels.count > maximum {
                 throw DecisionError.unsupportedQuestion(
                     index: index,

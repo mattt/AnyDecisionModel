@@ -2,22 +2,136 @@ import Foundation
 
 /// A question about a decision state.
 ///
-/// Each case matches one Jev primitive.
+/// Each case holds a structure with the fields of one kind of question.
 /// Questions are independent:
 /// the answer to one question never becomes input to another.
+///
+/// Create a question with a static method,
+/// such as ``binary(instructions:criteria:)``,
+/// or with a payload structure,
+/// such as `.binary(BinaryQuestion(instructions: "Is this urgent?"))`.
+///
+/// More kinds of question can be added.
+/// With Swift 6.4 or later,
+/// a `switch` over a question in another module needs an `@unknown default` case.
+///
+/// - Note: In version 0.11 and earlier,
+///   each case held the question fields as associated values,
+///   such as `case .choice(let instructions, let options)`.
+///   Match the payload instead, as in `case .choice(let question)`,
+///   and read `question.instructions` and `question.options`.
+///   A score question's levels are ``ScoreLevel`` values;
+///   read the text of a level from its ``ScoreLevel/label``.
+#if hasAttribute(nonexhaustive)
+    @nonexhaustive
+#endif
 public enum Question: Hashable, Sendable {
     /// A yes-or-no question that returns the probability of "yes".
-    case binary(instructions: String, criteria: BinaryCriteria? = nil)
+    case binary(BinaryQuestion)
 
     /// A question that selects one option from a set.
     ///
     /// A choice needs at least two options with unique, non-empty names.
-    case choice(instructions: String, options: [ChoiceOption])
+    case choice(ChoiceQuestion)
 
     /// A question that places the state on an ordinal scale.
     ///
     /// Levels are ordered from lowest (index 0) to highest.
-    case score(instructions: String, levels: [String])
+    case score(ScoreQuestion)
+
+    /// Creates a yes-or-no question.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - criteria: Optional descriptions of true and false answers.
+    public static func binary(instructions: String, criteria: BinaryCriteria? = nil) -> Question {
+        .binary(BinaryQuestion(instructions: instructions, criteria: criteria))
+    }
+
+    /// Creates a yes-or-no question with an identifier.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - criteria: Optional descriptions of true and false answers.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    @_disfavoredOverload
+    public static func binary(instructions: String, criteria: BinaryCriteria? = nil, id: String?) -> Question {
+        .binary(BinaryQuestion(instructions: instructions, criteria: criteria, id: id))
+    }
+
+    /// Creates a question that selects one option from a set.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - options: The options, in display order.
+    public static func choice(instructions: String, options: [ChoiceOption]) -> Question {
+        .choice(ChoiceQuestion(instructions: instructions, options: options))
+    }
+
+    /// Creates a question that selects one option from a set, with an identifier.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - options: The options, in display order.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    @_disfavoredOverload
+    public static func choice(instructions: String, options: [ChoiceOption], id: String?) -> Question {
+        .choice(ChoiceQuestion(instructions: instructions, options: options, id: id))
+    }
+
+    /// Creates a question that places the state on an ordinal scale.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - levels: The level labels, from lowest to highest.
+    public static func score(instructions: String, levels: [String]) -> Question {
+        .score(ScoreQuestion(instructions: instructions, levels: levels.map { ScoreLevel($0) }))
+    }
+
+    /// Creates a question that places the state on an ordinal scale, with an identifier.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - levels: The level labels, from lowest to highest.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    @_disfavoredOverload
+    public static func score(instructions: String, levels: [String], id: String?) -> Question {
+        .score(ScoreQuestion(instructions: instructions, levels: levels.map { ScoreLevel($0) }, id: id))
+    }
+
+    /// Creates a question that places the state on an ordinal scale
+    /// with levels that can have descriptions.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - levels: The levels, from lowest to highest.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    @_disfavoredOverload
+    public static func score(instructions: String, levels: [ScoreLevel], id: String? = nil) -> Question {
+        .score(ScoreQuestion(instructions: instructions, levels: levels, id: id))
+    }
+
+    /// The identifier that the caller gave the question, or `nil`.
+    ///
+    /// The session rejects a batch in which two questions have the same identifier.
+    /// Backends key questions by position on the wire,
+    /// so the identifier never reaches the model.
+    public var id: String? {
+        switch self {
+        case .binary(let question): question.id
+        case .choice(let question): question.id
+        case .score(let question): question.id
+        }
+    }
+
+    /// The question instructions.
+    public var instructions: String {
+        switch self {
+        case .binary(let question): question.instructions
+        case .choice(let question): question.instructions
+        case .score(let question): question.instructions
+        }
+    }
 
     /// The kind of the question.
     public var kind: DecisionKind {
@@ -25,16 +139,6 @@ public enum Question: Hashable, Sendable {
         case .binary: .binary
         case .choice: .choice
         case .score: .score
-        }
-    }
-
-    /// The question instructions.
-    var instructions: String {
-        switch self {
-        case .binary(let instructions, _),
-            .choice(let instructions, _),
-            .score(let instructions, _):
-            return instructions
         }
     }
 
@@ -52,7 +156,8 @@ public enum Question: Hashable, Sendable {
         switch self {
         case .binary:
             break
-        case .choice(_, let options):
+        case .choice(let question):
+            let options = question.options
             guard options.count >= 2 else {
                 throw DecisionError.invalidQuestion(
                     index: index,
@@ -71,11 +176,89 @@ public enum Question: Hashable, Sendable {
                     )
                 }
             }
-        case .score(_, let levels):
-            guard levels.count >= 2 else {
+        case .score(let question):
+            guard question.levels.count >= 2 else {
                 throw DecisionError.invalidQuestion(index: index, reason: "A score needs at least two levels.")
             }
         }
+    }
+}
+
+// MARK: - Payloads
+
+/// A yes-or-no question that returns the probability of "yes".
+public struct BinaryQuestion: Hashable, Sendable {
+    /// An identifier for the question, unique in its batch, or `nil`.
+    public var id: String?
+
+    /// The question.
+    public var instructions: String
+
+    /// Optional descriptions of true and false answers.
+    public var criteria: BinaryCriteria?
+
+    /// Creates a yes-or-no question.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - criteria: Optional descriptions of true and false answers.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    public init(instructions: String, criteria: BinaryCriteria? = nil, id: String? = nil) {
+        self.id = id
+        self.instructions = instructions
+        self.criteria = criteria
+    }
+}
+
+/// A question that selects one option from a set.
+public struct ChoiceQuestion: Hashable, Sendable {
+    /// An identifier for the question, unique in its batch, or `nil`.
+    public var id: String?
+
+    /// The question.
+    public var instructions: String
+
+    /// The options, in display order.
+    ///
+    /// A choice needs at least two options with unique, non-empty names.
+    public var options: [ChoiceOption]
+
+    /// Creates a question that selects one option from a set.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - options: The options, in display order.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    public init(instructions: String, options: [ChoiceOption], id: String? = nil) {
+        self.id = id
+        self.instructions = instructions
+        self.options = options
+    }
+}
+
+/// A question that places the state on an ordinal scale.
+public struct ScoreQuestion: Hashable, Sendable {
+    /// An identifier for the question, unique in its batch, or `nil`.
+    public var id: String?
+
+    /// The question.
+    public var instructions: String
+
+    /// The levels, from lowest (index 0) to highest.
+    ///
+    /// A score needs at least two levels.
+    public var levels: [ScoreLevel]
+
+    /// Creates a question that places the state on an ordinal scale.
+    ///
+    /// - Parameters:
+    ///   - instructions: The question.
+    ///   - levels: The levels, from lowest to highest.
+    ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    public init(instructions: String, levels: [ScoreLevel], id: String? = nil) {
+        self.id = id
+        self.instructions = instructions
+        self.levels = levels
     }
 }
 
@@ -105,13 +288,13 @@ public struct DecisionKind: RawRepresentable, Hashable, Sendable, Codable, Custo
         self.init(rawValue)
     }
 
-    /// A yes-or-no question. See ``Question/binary(instructions:criteria:)``.
+    /// A yes-or-no question. See ``Question/binary(_:)``.
     public static let binary = DecisionKind("binary")
 
-    /// A question that selects one option from a set. See ``Question/choice(instructions:options:)``.
+    /// A question that selects one option from a set. See ``Question/choice(_:)``.
     public static let choice = DecisionKind("choice")
 
-    /// A question that places the state on an ordinal scale. See ``Question/score(instructions:levels:)``.
+    /// A question that places the state on an ordinal scale. See ``Question/score(_:)``.
     public static let score = DecisionKind("score")
 
     public var description: String { rawValue }
@@ -151,7 +334,7 @@ public struct BinaryCriteria: Hashable, Sendable {
 
 /// One option of a choice question.
 public struct ChoiceOption: Hashable, Sendable {
-    /// The option name, which is also the key in the answer probabilities.
+    /// The option name, which identifies the option in a choice answer.
     public var name: String
 
     /// An optional description of when to select the option.
@@ -165,6 +348,38 @@ public struct ChoiceOption: Hashable, Sendable {
     public init(_ name: String, description: String? = nil) {
         self.name = name
         self.description = description
+    }
+}
+
+/// One level of a score question.
+///
+/// A string literal creates a level with that label and no description.
+/// Backends send a level with a description to the model as "label: description".
+public struct ScoreLevel: Hashable, Sendable, ExpressibleByStringLiteral {
+    /// The level label, such as "Calm".
+    public var label: String
+
+    /// An optional description of when the level applies.
+    public var description: String?
+
+    /// Creates a score level.
+    ///
+    /// - Parameters:
+    ///   - label: The level label.
+    ///   - description: An optional description of when the level applies.
+    public init(_ label: String, description: String? = nil) {
+        self.label = label
+        self.description = description
+    }
+
+    public init(stringLiteral value: String) {
+        self.init(value)
+    }
+
+    /// The text that a backend sends to the model for the level:
+    /// the label, or "label: description" if the level has a description.
+    var text: String {
+        description.map { "\(label): \($0)" } ?? label
     }
 }
 

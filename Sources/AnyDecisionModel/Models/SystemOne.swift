@@ -149,9 +149,9 @@ struct SystemOneQuestion: Encodable {
         try container.encode(typeName, forKey: .type)
 
         switch question {
-        case .binary(let instructions, let criteria):
-            try container.encode(instructions, forKey: .instructions)
-            guard let criteria else { break }
+        case .binary(let question):
+            try container.encode(question.instructions, forKey: .instructions)
+            guard let criteria = question.criteria else { break }
             switch dialect {
             case .systemOne:
                 var nested = container.nestedContainer(keyedBy: BinaryCriteriaKeys.self, forKey: .criteria)
@@ -162,8 +162,9 @@ struct SystemOneQuestion: Encodable {
                 try nested.encode(criteria.whenTrue, forKey: .whenTrue)
                 try nested.encode(criteria.whenFalse, forKey: .whenFalse)
             }
-        case .choice(let instructions, let options):
-            try container.encode(instructions, forKey: .instructions)
+        case .choice(let question):
+            let options = question.options
+            try container.encode(question.instructions, forKey: .instructions)
             switch dialect {
             case .systemOne:
                 var criteria: [String: String?] = [:]
@@ -178,9 +179,11 @@ struct SystemOneQuestion: Encodable {
                 }
                 try container.encode(criteria, forKey: .criteria)
             }
-        case .score(let instructions, let levels):
-            try container.encode(instructions, forKey: .instructions)
-            try container.encode(levels, forKey: .criteria)
+        case .score(let question):
+            // The wire format has no field for a level description,
+            // so a level with a description is sent as "label: description".
+            try container.encode(question.instructions, forKey: .instructions)
+            try container.encode(question.levels.map(\.text), forKey: .criteria)
         }
     }
 }
@@ -189,8 +192,9 @@ struct SystemOneQuestion: Encodable {
 
 /// A batch decision response in the System One `/v1/systemone` wire format.
 ///
-/// Some servers add fields that version 0.8 has no place for:
-/// a `confidence` on a `noul` answer,
+/// A `confidence` on a `noul` answer becomes ``Binary/confidence``.
+/// Some servers add fields that the package has no place for:
+/// a `legend` on a `score` answer,
 /// a `label_mass` on an answer,
 /// and `cached_tokens` and `cost` in `usage`.
 /// The decoder ignores these fields and every other unknown field.
@@ -233,7 +237,6 @@ struct SystemOneAnswer: Decodable {
         case choice
         case score
         case probabilities
-        case legend
         case confidence
     }
 
@@ -242,13 +245,24 @@ struct SystemOneAnswer: Decodable {
         let type = try container.decodeIfPresent(String.self, forKey: .type)
 
         if type == "noul" || (type == nil && container.contains(.noul)) {
-            let probability = try container.decode(Double.self, forKey: .noul)
-            answer = .binary(probability: probability)
+            answer = .binary(
+                Binary(
+                    probability: try container.decode(Double.self, forKey: .noul),
+                    confidence: try container.decodeIfPresent(Double.self, forKey: .confidence)
+                )
+            )
         } else if type == "choice" || (type == nil && container.contains(.choice)) {
+            // The executor orders the outcomes as the question's options.
+            // Sort them by name until then, so that the order does not depend on hashing.
+            let probabilities = try container.decode([String: Double].self, forKey: .probabilities)
             answer = .choice(
-                name: try container.decode(String.self, forKey: .choice),
-                probabilities: try container.decode([String: Double].self, forKey: .probabilities),
-                confidence: try container.decode(Double.self, forKey: .confidence)
+                Choice(
+                    value: try container.decode(String.self, forKey: .choice),
+                    distribution: probabilities.sorted { $0.key < $1.key }.map {
+                        .init(option: $0.key, probability: $0.value)
+                    },
+                    confidence: try container.decode(Double.self, forKey: .confidence)
+                )
             )
         } else if type == "score" || (type == nil && container.contains(.score)) {
             let keyed = try container.decode([String: Double].self, forKey: .probabilities)
@@ -264,10 +278,11 @@ struct SystemOneAnswer: Decodable {
                 probabilities.append(value)
             }
             answer = .score(
-                value: try container.decode(Double.self, forKey: .score),
-                probabilities: probabilities,
-                legend: Self.decodeLegend(from: container),
-                confidence: try container.decode(Double.self, forKey: .confidence)
+                Score(
+                    value: try container.decode(Double.self, forKey: .score),
+                    probabilities: probabilities,
+                    confidence: try container.decode(Double.self, forKey: .confidence)
+                )
             )
         } else {
             throw DecodingError.dataCorrupted(
@@ -277,26 +292,5 @@ struct SystemOneAnswer: Decodable {
                 )
             )
         }
-    }
-
-    /// Decodes a score legend.
-    ///
-    /// Jev returns the legend as a list of level descriptions.
-    /// Ollama returns it as an object keyed by level index.
-    /// The legend is informational,
-    /// so a legend in neither form decodes as `nil`.
-    private static func decodeLegend(from container: KeyedDecodingContainer<CodingKeys>) -> [String]? {
-        if let list = try? container.decode([String].self, forKey: .legend) {
-            return list
-        }
-        guard let keyed = try? container.decode([String: String].self, forKey: .legend) else {
-            return nil
-        }
-        var legend: [String] = []
-        for index in 0 ..< keyed.count {
-            guard let value = keyed[String(index)] else { return nil }
-            legend.append(value)
-        }
-        return legend
     }
 }

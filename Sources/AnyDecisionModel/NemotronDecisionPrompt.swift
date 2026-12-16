@@ -295,21 +295,21 @@ enum NemotronDecisionPrompt {
         let instructions: String
         var options: [(label: String, meaning: JSONValue)]
         switch question {
-        case .binary(let text, let criteria):
+        case .binary(let question):
             kind = "noul"
-            instructions = text
+            instructions = question.instructions
             options = [
-                ("false", .string(criteria?.whenFalse ?? defaultFalseMeaning)),
-                ("true", .string(criteria?.whenTrue ?? defaultTrueMeaning)),
+                ("false", .string(question.criteria?.whenFalse ?? defaultFalseMeaning)),
+                ("true", .string(question.criteria?.whenTrue ?? defaultTrueMeaning)),
             ]
-        case .choice(let text, let choices):
+        case .choice(let question):
             kind = "choice"
-            instructions = text
-            options = choices.map { ($0.name, $0.description.map(JSONValue.string) ?? .null) }
-        case .score(let text, let levels):
+            instructions = question.instructions
+            options = question.options.map { ($0.name, $0.description.map(JSONValue.string) ?? .null) }
+        case .score(let question):
             kind = "score"
-            instructions = text
-            options = levels.enumerated().map { (String($0), .string($1)) }
+            instructions = question.instructions
+            options = question.levels.enumerated().map { (String($0), .string($1.text)) }
         }
 
         let codes = configuration.labels[kind] ?? []

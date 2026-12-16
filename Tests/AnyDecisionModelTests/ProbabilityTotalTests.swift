@@ -24,10 +24,15 @@ enum DistributionKind: String, CaseIterable, Sendable, CustomTestStringConvertib
         let best = probabilities.indices.max { probabilities[$0] < probabilities[$1] } ?? 0
         switch self {
         case .choice:
-            let keyed = Dictionary(uniqueKeysWithValues: probabilities.enumerated().map { ("o\($0)", $1) })
-            return .choice(name: "o\(best)", probabilities: keyed, confidence: confidence)
+            return .choice(
+                Choice(
+                    value: "o\(best)",
+                    distribution: probabilities.enumerated().map { .init(option: "o\($0)", probability: $1) },
+                    confidence: confidence
+                )
+            )
         case .score:
-            return .score(value: Double(best), probabilities: probabilities, confidence: confidence)
+            return .score(Score(value: Double(best), probabilities: probabilities, confidence: confidence))
         }
     }
 
@@ -132,17 +137,13 @@ struct ProbabilityTotalTests {
 
     /// 0.03 + 0.83 + 0.15 is 0.010000000000000009 above 1 in `Double`.
     @Test func acceptsRoundedScoreExample() throws {
-        let answer = Answer.score(value: 1.12, probabilities: [0.03, 0.83, 0.15], confidence: 0.6)
+        let answer = Answer.score(Score(value: 1.12, probabilities: [0.03, 0.83, 0.15], confidence: 0.6))
         let question = Question.score(instructions: "How urgent?", levels: ["Low", "Medium", "High"])
         try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
     }
 
     @Test func acceptsRoundedChoiceExample() throws {
-        let answer = Answer.choice(
-            name: "bug",
-            probabilities: ["billing": 0.03, "bug": 0.83, "account": 0.15],
-            confidence: 0.6
-        )
+        let answer = Answer.choice(Choice("bug", ["billing": 0.03, "bug": 0.83, "account": 0.15], confidence: 0.6))
         let question = Question.choice(
             instructions: "Which label?",
             options: [ChoiceOption("billing"), ChoiceOption("bug"), ChoiceOption("account")]
@@ -321,17 +322,9 @@ struct ProbabilityTotalTests {
 
     @Test func rejectsMissingOrExtraKey() {
         let question = DistributionKind.choice.question(count: 3)
-        let missing = Answer.choice(name: "o1", probabilities: ["o0": 0.03, "o1": 0.97], confidence: 0.5)
-        let extra = Answer.choice(
-            name: "o1",
-            probabilities: ["o0": 0.03, "o1": 0.83, "o2": 0.14, "o3": 0.0],
-            confidence: 0.5
-        )
-        let renamed = Answer.choice(
-            name: "o1",
-            probabilities: ["o0": 0.03, "o1": 0.83, "x": 0.14],
-            confidence: 0.5
-        )
+        let missing = Answer.choice(Choice("o1", ["o0": 0.03, "o1": 0.97], confidence: 0.5))
+        let extra = Answer.choice(Choice("o1", ["o0": 0.03, "o1": 0.83, "o2": 0.14, "o3": 0.0], confidence: 0.5))
+        let renamed = Answer.choice(Choice("o1", ["o0": 0.03, "o1": 0.83, "x": 0.14], confidence: 0.5))
         for answer in [missing, extra, renamed] {
             expectDecisionError(
                 DecisionError.invalidResponse(
@@ -347,7 +340,7 @@ struct ProbabilityTotalTests {
     @Test func rejectsWrongLevelCount() {
         let question = DistributionKind.score.question(count: 3)
         for probabilities in [[0.17, 0.83], [0.03, 0.83, 0.1, 0.05]] {
-            let answer = Answer.score(value: 1, probabilities: probabilities, confidence: 0.5)
+            let answer = Answer.score(Score(value: 1, probabilities: probabilities, confidence: 0.5))
             #expect(throws: DecisionError.self) {
                 try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
             }
@@ -359,7 +352,7 @@ struct ProbabilityTotalTests {
     @Test(arguments: [0, 1, 0.5, -0.005, 1.005, -0.01, 1.01])
     func acceptsBinaryProbability(probability: Double) throws {
         let question = Question.binary(instructions: "Yes?")
-        try DecisionSession.Response(modelID: "m", answers: [.binary(probability: probability)])
+        try DecisionSession.Response(modelID: "m", answers: [.binary(Binary(probability: probability))])
             .validate(against: [question])
     }
 
@@ -367,7 +360,7 @@ struct ProbabilityTotalTests {
     func rejectsBinaryProbability(probability: Double) {
         let question = Question.binary(instructions: "Yes?")
         #expect(throws: DecisionError.self) {
-            try DecisionSession.Response(modelID: "m", answers: [.binary(probability: probability)])
+            try DecisionSession.Response(modelID: "m", answers: [.binary(Binary(probability: probability))])
                 .validate(against: [question])
         }
     }
@@ -385,7 +378,7 @@ struct ProbabilityTotalTests {
     @Test func checksScoreValueRange() throws {
         let question = DistributionKind.score.question(count: 3)
         func validate(_ value: Double) throws {
-            let answer = Answer.score(value: value, probabilities: [0.25, 0.5, 0.25], confidence: 0.5)
+            let answer = Answer.score(Score(value: value, probabilities: [0.25, 0.5, 0.25], confidence: 0.5))
             try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
         }
         try validate(-0.01)

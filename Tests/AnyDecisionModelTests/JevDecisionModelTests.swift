@@ -87,13 +87,13 @@ struct JevDecisionModelTests {
         ])
         #expect(response.modelID == "jev-1.13.0")
         #expect(response.usage.inputTokenCount == 99)
-        guard case .choice(_, _, let confidence) = response.answers[0] else {
+        guard case .choice(let choice) = response.answers[0] else {
             Issue.record("Expected a choice answer.")
             return
         }
         // Remote confidence is kept as it is.
-        #expect(confidence == 0.65)
-        #expect(response.answers[1] == .binary(probability: 0.9))
+        #expect(choice.confidence == 0.65)
+        #expect(response.answers[1] == .binary(Binary(probability: 0.9)))
     }
 
     @Test func typedChoicePreservesRemoteConfidence() async throws {
@@ -213,19 +213,22 @@ struct JevDecisionModelTests {
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 120, outputTokenCount: 0))
         #expect(
             response.answers == [
-                .binary(probability: 0.97),
-                .choice(name: "billing", probabilities: ["billing": 0.9, "sales": 0.1], confidence: 0.8),
+                .binary(Binary(probability: 0.97)),
+                .choice(Choice("billing", ["billing": 0.9, "sales": 0.1], confidence: 0.8)),
                 .score(
-                    value: 1.5,
-                    probabilities: [0.1, 0.3, 0.6],
-                    legend: ["Calm", "Frustrated", "Very angry"],
-                    confidence: 0.4
+                    Score(
+                        value: 1.5,
+                        probabilities: [0.1, 0.3, 0.6],
+                        confidence: 0.4,
+                        levels: ["Calm", "Frustrated", "Very angry"]
+                    )
                 ),
             ]
         )
         #expect(response.diagnostics.isEmpty)
     }
 
+    /// The answer's levels come from the question, so the decoder ignores the legend.
     @Test func ignoresLegendThatIsNotAListOfStrings() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
@@ -236,7 +239,9 @@ struct JevDecisionModelTests {
         )
         let session = DecisionSession(model: makeModel(host), state: "state")
         let answer = try await session.decide(.score(instructions: "x", levels: ["low", "high"]))
-        #expect(answer == .score(value: 0.5, probabilities: [0.5, 0.5], legend: nil, confidence: 0))
+        #expect(
+            answer == .score(Score(value: 0.5, probabilities: [0.5, 0.5], confidence: 0, levels: ["low", "high"]))
+        )
     }
 
     @Test func missingUsageDecodesAsZero() async throws {

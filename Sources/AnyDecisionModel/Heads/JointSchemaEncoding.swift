@@ -101,7 +101,8 @@ enum JointSchemaEncoding {
     /// Returns the schema type, its ID, and the options of a question, in head order.
     private static func schemaOptions(for question: Question) -> (String, Int, [SchemaOption]) {
         switch question {
-        case .binary(_, let criteria):
+        case .binary(let question):
+            let criteria = question.criteria
             return (
                 "noul", 0,
                 [
@@ -117,7 +118,8 @@ enum JointSchemaEncoding {
                     ),
                 ]
             )
-        case .choice(_, let options):
+        case .choice(let question):
+            let options = question.options
             // The reference sorts options by name, comparing Unicode scalar values.
             let sorted = options.enumerated().sorted { precedes($0.element.name, $1.element.name) }
             return (
@@ -126,11 +128,11 @@ enum JointSchemaEncoding {
                     SchemaOption(id: $0.element.name, description: $0.element.description, answerIndex: $0.offset)
                 }
             )
-        case .score(_, let levels):
+        case .score(let question):
             return (
                 "score", 2,
-                levels.enumerated().map {
-                    SchemaOption(id: String($0.offset), description: $0.element, answerIndex: $0.offset)
+                question.levels.enumerated().map {
+                    SchemaOption(id: String($0.offset), description: $0.element.text, answerIndex: $0.offset)
                 }
             )
         }

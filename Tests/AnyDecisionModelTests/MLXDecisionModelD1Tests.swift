@@ -213,10 +213,12 @@ import Testing
             let fixture = try D1Fixture.load()
             let testCase = try #require(fixture.cases.first { $0.name == "ticket team" })
             let question = testCase.question.question
-            guard case .choice(let instructions, let options) = question else {
+            guard case .choice(let choiceQuestion) = question else {
                 Issue.record("The case is not a choice.")
                 return
             }
+            let instructions = choiceQuestion.instructions
+            let options = choiceQuestion.options
             let state = testCase.state.state
             let session = DecisionSession(model: makeD1Model(rotationDebiasing: true), state: state)
             let response = try await session.decide([question])
@@ -228,9 +230,9 @@ import Testing
             for start in options.indices {
                 let rotated = Array(options[start...] + options[..<start])
                 let answer = try await plain.decide([.choice(instructions: instructions, options: rotated)]).answers[0]
-                guard case .choice(_, let byName, _) = answer else { continue }
+                guard case .choice(let choice) = answer else { continue }
                 for (index, option) in options.enumerated() {
-                    expected[index] += (byName[option.name] ?? .nan) / Double(options.count)
+                    expected[index] += choice.probability(of: option.name) / Double(options.count)
                 }
             }
             #expect(maximumDifference(probabilities, expected) <= 1e-5, "\(probabilities) vs \(expected)")

@@ -70,7 +70,7 @@ struct SystemOneDecisionModelTests {
         let response = try await session.decide([.binary(instructions: "Is this urgent?")])
 
         #expect(response.modelID == "served-model")
-        #expect(response.answers == [.binary(probability: 0.75)])
+        #expect(response.answers == [.binary(Binary(probability: 0.75))])
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 42, outputTokenCount: 1))
 
         let recorded = try #require(host.recorded.first)
@@ -349,7 +349,7 @@ struct SystemOneDecisionModelTests {
 
     // MARK: - Dialect additions
 
-    @Test func ignoresConfidenceOnBinaryAnswer() async throws {
+    @Test func passesConfidenceOnBinaryAnswerThrough() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
             json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.8, "confidence": 0.4}}}"#
@@ -358,7 +358,7 @@ struct SystemOneDecisionModelTests {
 
         let response = try await session.decide([.binary(instructions: "Is this urgent?")])
 
-        #expect(response.answers == [.binary(probability: 0.8)])
+        #expect(response.answers == [.binary(Binary(probability: 0.8, confidence: 0.4))])
     }
 
     @Test func ignoresLabelMassAndUsageAdditions() async throws {
@@ -384,8 +384,8 @@ struct SystemOneDecisionModelTests {
 
         #expect(
             response.answers == [
-                .binary(probability: 0.3),
-                .choice(name: "b", probabilities: ["a": 0.4, "b": 0.6], confidence: 0.03),
+                .binary(Binary(probability: 0.3)),
+                .choice(Choice("b", ["a": 0.4, "b": 0.6], confidence: 0.03)),
             ]
         )
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 120, outputTokenCount: 1))
@@ -1155,15 +1155,17 @@ struct SystemOneDecisionModelImageTests {
         #expect(response.modelID == "LiquidAI/d1-Omni-2B-GGUF:Q8_0")
         #expect(
             response.answers == [
-                .binary(probability: 0.9365451169408922),
+                .binary(Binary(probability: 0.9365451169408922)),
                 .choice(
-                    name: "circle",
-                    probabilities: [
-                        "circle": 0.9717115522001465,
-                        "square": 0.01730959556979208,
-                        "triangle": 0.010978852230061429,
-                    ],
-                    confidence: 0.9717115522001465
+                    Choice(
+                        "circle",
+                        [
+                            "circle": 0.9717115522001465,
+                            "square": 0.01730959556979208,
+                            "triangle": 0.010978852230061429,
+                        ],
+                        confidence: 0.9717115522001465
+                    )
                 ),
             ]
         )

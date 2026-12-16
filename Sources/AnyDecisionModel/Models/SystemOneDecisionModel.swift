@@ -362,7 +362,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
                         questionIndex: index
                     )
                 }
-                return answer.answer
+                return answer.answer.completed(for: questions[index])
             }
             return DecisionSession.Response(
                 modelID: response.model,

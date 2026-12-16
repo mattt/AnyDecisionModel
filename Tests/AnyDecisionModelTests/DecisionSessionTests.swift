@@ -53,8 +53,8 @@ struct DecisionSessionTests {
     let model = FixedDecisionModel { question in
         switch question {
         case .binary: [log(0.8), log(0.2)]
-        case .choice(_, let options): options.indices.map { $0 == 0 ? 0 : -3 }
-        case .score(_, let levels): levels.indices.map { $0 == levels.count - 1 ? 0 : -2 }
+        case .choice(let question): question.options.indices.map { $0 == 0 ? 0 : -3 }
+        case .score(let question): question.levels.indices.map { $0 == question.levels.count - 1 ? 0 : -2 }
         }
     }
 
@@ -72,11 +72,11 @@ struct DecisionSessionTests {
         #expect(team.confidence > 0 && team.confidence < 1)
 
         let sent = try #require(model.calls.withLock { $0.first?.first })
-        guard case .choice(_, let options) = sent else {
+        guard case .choice(let question) = sent else {
             Issue.record("Expected a choice question.")
             return
         }
-        #expect(options.first == ChoiceOption("billing", description: "payments, charges, refunds, invoices"))
+        #expect(question.options.first == ChoiceOption("billing", description: "payments, charges, refunds, invoices"))
     }
 
     @Test func runtimeChoice() async throws {
@@ -84,6 +84,98 @@ struct DecisionSessionTests {
         let result = try await session.choice("Which?", from: [ChoiceOption("x"), ChoiceOption("y")])
         #expect(result.value == "x")
         #expect(abs(result.probability(of: "x") + result.probability(of: "y") - 1) < 1e-12)
+    }
+
+    @Test func runtimeChoiceWithValues() async throws {
+        let session = DecisionSession(model: model, state: "ticket")
+        let refund = try await session.choice(
+            "Refund?",
+            from: [(value: true, option: ChoiceOption("refund")), (value: false, option: ChoiceOption("decline"))]
+        )
+        #expect(refund.value == true)
+        #expect(refund.distribution.map(\.option) == [true, false])
+        #expect(abs(refund.probability(of: true) + refund.probability(of: false) - 1) < 1e-12)
+
+        let sent = try #require(model.calls.withLock { $0.last?.first })
+        #expect(sent == .choice(instructions: "Refund?", options: [ChoiceOption("refund"), ChoiceOption("decline")]))
+    }
+
+    @Test func runtimeChoiceRejectsEqualValues() async throws {
+        let session = DecisionSession(model: model, state: "ticket")
+        await expectDecisionError(
+            DecisionError.invalidQuestion(
+                index: 0,
+                reason: "The option \"no\" has the same value as an earlier option."
+            )
+        ) {
+            try await session.choice(
+                "Refund?",
+                from: [
+                    (value: true, option: ChoiceOption("yes")),
+                    (value: false, option: ChoiceOption("nope")),
+                    (value: false, option: ChoiceOption("no")),
+                ]
+            )
+        }
+        #expect(model.calls.withLock { $0.isEmpty })
+    }
+
+    @Test func binaryReportsLocalConfidence() async throws {
+        let session = DecisionSession(model: model, state: "ticket")
+        let urgent = try await session.binary("Urgent?")
+        #expect(abs(urgent.probability - 0.8) < 1e-12)
+        // 1 - H(0.8, 0.2) / log 2
+        let expected = 1 + (0.8 * log(0.8) + 0.2 * log(0.2)) / log(2)
+        #expect(abs((urgent.confidence ?? .nan) - expected) < 1e-12)
+    }
+
+    @Test func rejectsDuplicateIdentifiers() async throws {
+        let session = DecisionSession(model: model, state: "ticket")
+        await expectDecisionError(
+            DecisionError.invalidQuestion(index: 2, reason: "The identifier \"a\" occurs more than once.")
+        ) {
+            try await session.decide([
+                .binary(instructions: "A?", id: "a"),
+                .binary(instructions: "B?"),
+                .score(instructions: "C?", levels: ["low", "high"], id: "a"),
+            ])
+        }
+        #expect(model.calls.withLock { $0.isEmpty })
+
+        // Questions without identifiers never conflict.
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "A?")])
+        #expect(response.answers.count == 2)
+    }
+
+    @Test func scoreWithDescribedLevels() async throws {
+        let session = DecisionSession(model: model, state: "ticket")
+        let levels: [ScoreLevel] = ["Calm", ScoreLevel("Angry", description: "Threatens to leave.")]
+        let anger = try await session.score("How frustrated?", levels: levels)
+        #expect(anger.levels == levels)
+        #expect(anger.mostLikelyLevelIndex == 1)
+    }
+
+    @Test func sessionOrdersChoiceOutcomesAsTheOptions() throws {
+        let question = Question.choice(instructions: "Which?", options: [ChoiceOption("x"), ChoiceOption("y")])
+        let answer = Answer.choice(Choice("y", ["y": 0.6, "x": 0.4], confidence: 0.1))
+        try answer.validate(for: question, index: 0)
+        #expect(answer.completed(for: question) == .choice(Choice("y", ["x": 0.4, "y": 0.6], confidence: 0.1)))
+    }
+
+    @Test func rejectsDuplicateChoiceOutcomes() {
+        let question = Question.choice(instructions: "Which?", options: [ChoiceOption("x"), ChoiceOption("y")])
+        let answer = Answer.choice(Choice("x", ["x": 0.5, "x": 0.25, "y": 0.25], confidence: 0.1))
+        // The session completes an answer after it validates the answer,
+        // and completion keeps a malformed distribution as it is.
+        #expect(answer.completed(for: question) == answer)
+        expectDecisionError(
+            DecisionError.invalidResponse(
+                "Question at index 0: The probabilities do not match the options.",
+                questionIndex: 0
+            )
+        ) {
+            try answer.validate(for: question, index: 0)
+        }
     }
 
     @Test func scoreKeepsLevelsAndDistribution() async throws {
@@ -105,24 +197,24 @@ struct DecisionSessionTests {
         #expect(model.calls.withLock { $0 } == [questions])
         #expect(response.answers.count == 3)
         guard case .score = response.answers[0],
-            case .binary(let probability) = response.answers[1],
-            case .choice(let name, _, _) = response.answers[2]
+            case .binary(let binary) = response.answers[1],
+            case .choice(let choice) = response.answers[2]
         else {
             Issue.record("Expected score, binary, and choice answers, in that order.")
             return
         }
-        #expect(abs(probability - 0.8) < 1e-12)
-        #expect(name == "x")
+        #expect(abs(binary.probability - 0.8) < 1e-12)
+        #expect(choice.value == "x")
     }
 
     @Test func singleQuestionReturnsAnswer() async throws {
         let session = DecisionSession(model: model, state: "ticket")
         let answer = try await session.decide(.binary(instructions: "Urgent?"))
-        guard case .binary(let probability) = answer else {
+        guard case .binary(let binary) = answer else {
             Issue.record("Expected a binary answer.")
             return
         }
-        #expect(abs(probability - 0.8) < 1e-12)
+        #expect(abs(binary.probability - 0.8) < 1e-12)
     }
 
     @Test func prewarmUsesSessionState() async throws {
@@ -247,9 +339,9 @@ struct ResponseValidationTests {
 
     var validAnswers: [Answer] {
         [
-            .binary(probability: 0.9),
-            .choice(name: "billing", probabilities: ["billing": 0.7, "sales": 0.3], confidence: 0.1),
-            .score(value: 0.4, probabilities: [0.6, 0.4], confidence: 0.03),
+            .binary(Binary(probability: 0.9)),
+            .choice(Choice("billing", ["billing": 0.7, "sales": 0.3], confidence: 0.1)),
+            .score(Score(value: 0.4, probabilities: [0.6, 0.4], confidence: 0.03)),
         ]
     }
 
@@ -297,31 +389,31 @@ struct ResponseValidationTests {
 
     @Test func rejectsUnknownChoice() {
         var answers = validAnswers
-        answers[1] = .choice(name: "legal", probabilities: ["billing": 0.7, "sales": 0.3], confidence: 0)
+        answers[1] = .choice(Choice("legal", ["billing": 0.7, "sales": 0.3], confidence: 0))
         #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
     }
 
     @Test func rejectsMismatchedOptions() {
         var answers = validAnswers
-        answers[1] = .choice(name: "billing", probabilities: ["billing": 1], confidence: 1)
+        answers[1] = .choice(Choice("billing", ["billing": 1], confidence: 1))
         #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
     }
 
     @Test func rejectsProbabilitiesThatDoNotSumToOne() {
         var answers = validAnswers
-        answers[2] = .score(value: 0.5, probabilities: [0.6, 0.6], confidence: 0)
+        answers[2] = .score(Score(value: 0.5, probabilities: [0.6, 0.6], confidence: 0))
         #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
     }
 
     @Test func rejectsOutOfRangeProbability() {
         var answers = validAnswers
-        answers[0] = .binary(probability: 1.5)
+        answers[0] = .binary(Binary(probability: 1.5))
         #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
     }
 
     @Test func rejectsWrongLevelCount() {
         var answers = validAnswers
-        answers[2] = .score(value: 1, probabilities: [0.2, 0.3, 0.5], confidence: 0)
+        answers[2] = .score(Score(value: 1, probabilities: [0.2, 0.3, 0.5], confidence: 0))
         #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
     }
 }

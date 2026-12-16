@@ -160,8 +160,8 @@ struct DecisionSessionCapabilitiesTests {
         var model = FixedDecisionModel { question in
             switch question {
             case .binary: [0, 0]
-            case .choice(_, let options): options.map { _ in 0 }
-            case .score(_, let levels): levels.map { _ in 0 }
+            case .choice(let question): question.options.map { _ in 0 }
+            case .score(let question): question.levels.map { _ in 0 }
             }
         }
         model.capabilities = capabilities
