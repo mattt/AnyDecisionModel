@@ -57,8 +57,11 @@ private struct ExternalDecisionModel: DecisionModel {
 ///
 /// This file uses a plain import, so it sees only the public API.
 /// The test target is in the same package as the library,
-/// so the compiler does not require `@unknown default` here;
-/// a client in another package that builds with Swift 6.4 or later must write it.
+/// so the compiler does not require `@unknown default` here,
+/// and these tests would compile without `@nonexhaustive`.
+/// They check that the public API is enough to write such a client,
+/// not that the compiler requires the default case;
+/// only a client in another package that builds with Swift 6.4 or later must write it.
 @Suite("External client")
 struct ExternalClientTests {
     /// Every question kind, built from its payload.

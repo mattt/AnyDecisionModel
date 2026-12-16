@@ -225,17 +225,26 @@ response.diagnostics  // Local diagnostics, in the order of the questions
 
 Answers come back in the order of the questions,
 and the position of a question in the batch does not change its result.
-A question can have an `id`, which must be unique in its batch.
-The backends send positions, not identifiers, to the model,
-so an identifier never changes an answer.
+A question can have an `id`.
+A question without one has its position as its identifier,
+as a decimal string such as `"0"`,
+and the identifiers in a batch must be unique,
+so an explicit `id` must not equal the position of a question without one.
+The built-in HTTP backends (System One, Jev, Ollama, and Gemini)
+key questions by position in their requests, not by identifier,
+and the built-in local backends leave identifiers out of their prompts,
+so an identifier does not change an answer from a built-in backend.
+A [custom backend](#custom-backends) receives each question with its identifier.
 A score level can have a description;
-the backends send it to the model as "label: description".
+the built-in backends send it to the model as "label: description".
 
 Each case of `Question` and `Answer` holds a structure,
 such as `BinaryQuestion` or `Binary`,
 and later versions can add cases.
-With Swift 6.4 or later,
-a `switch` over either enum outside the package needs an `@unknown default` case:
+When your package builds with Swift 6.4 or later,
+a `switch` over either enum in your package needs an `@unknown default` case.
+With Swift 6.2, the compiler doesn't require it,
+but a later case would then break the build of your package:
 
 ```swift
 for answer in response.answers {
@@ -256,6 +265,11 @@ A choice answer lists its options in the order of the question,
 and a score answer holds the question's levels.
 `session.binary(_:criteria:)` returns a `Binary`,
 with the probability of "yes" and, if the backend reports one, a confidence.
+A session accepts a binary confidence from -0.01 through 1.01, unchanged.
+A remote binary confidence outside that range fails the whole batch
+with `DecisionError.invalidResponse`,
+and one that isn't a number fails it with the kind `decodingError`,
+even when you call `probability(of:)`.
 
 #### Migrating from version 0.11
 
@@ -278,8 +292,25 @@ Code that matches the cases of `Question` or `Answer` needs these changes:
 - `Score.levels` is `[ScoreLevel]`, so `score.levels[i]` becomes `score.levels[i].label`.
   A comparison with an array of string literals, such as `score.levels == ["Calm", "Angry"]`,
   compiles unchanged.
-- A `switch` outside the package adds `@unknown default`.
+- A `switch` in another package adds `@unknown default`.
   A backend can throw `DecisionError.unsupportedQuestion` there.
+- A bare reference to a case name, such as `let make = Question.binary`,
+  now selects the case constructor, of type `(BinaryQuestion) -> Question`,
+  so a later call such as `make("Urgent?", nil)` doesn't compile.
+  Keep the version 0.11 function by its full name,
+  as in `let make = Question.binary(instructions:criteria:)`,
+  or by an explicit function type,
+  as in `let make: (String, BinaryCriteria?) -> Question = Question.binary`.
+  The same applies to `Question.choice` and `Question.score`.
+- A backend that built answers with the old case constructors,
+  such as `.binary(probability: p)` or `.choice(name:probabilities:confidence:)`,
+  builds them with the [public initializers](#custom-backends) instead,
+  as in `.binary(Binary(probability: p))`.
+  A reference such as `Answer.binary(probability:)` has no replacement with the same name;
+  use a closure, as in `let make: (Double) -> Answer = { .binary(Binary(probability: $0)) }`.
+- Version 0.11 ignored a remote binary answer's `confidence`.
+  Now a confidence outside -0.01 through 1.01, or one that isn't a number,
+  fails the whole batch, as an out-of-range choice or score confidence already did.
 
 A model's `capabilities` declare its limits,
 such as the kinds of questions it answers,
@@ -1152,7 +1183,9 @@ The model can be confident and wrong,
 so measure the error rate on your own data before you choose a threshold.
 Jev, other System One servers, and Gemini compute confidence with their own formulas,
 so do not compare confidence values between backends.
-A remote binary answer has a confidence of `nil` if the server sends none.
+A remote binary answer has a confidence of `nil` if the server sends none or sends `null`.
+A remote binary confidence outside -0.01 through 1.01, or one that isn't a number,
+fails the whole batch.
 
 Each local answer also reports an allowed-answer mass in `DecisionSession.Diagnostics`:
 the share of next-token probability that fell on the answer labels before normalization.

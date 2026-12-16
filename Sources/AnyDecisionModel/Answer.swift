@@ -18,8 +18,9 @@ import Foundation
 /// that grows with the number of options or levels, up to 0.15.
 ///
 /// More kinds of answer can be added.
-/// With Swift 6.4 or later,
-/// a `switch` over an answer in another module needs an `@unknown default` case.
+/// When a package that depends on this package builds with Swift 6.4 or later,
+/// a `switch` over an answer in that package needs an `@unknown default` case.
+/// Code in this package, including its tests, needs no such case.
 ///
 /// - Note: In version 0.11 and earlier,
 ///   each case held the answer fields as associated values,
