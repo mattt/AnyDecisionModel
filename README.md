@@ -63,6 +63,10 @@ also with Liquid AI's [d1](#liquid-ai-d1) decision model,
 [Core AI](#core-ai) with a Core AI model on macOS 27 and iOS 27,
 and [llama.cpp](#llamacpp) with a GGUF model.
 
+**Readout scoring** reads each decision at a trained readout token in the input.
+MLX does this with NVIDIA's [Nemotron 3.5 Decision](#nvidia-nemotron-35-decision-on-mlx),
+which reads the state and the question with attention in both directions.
+
 **Decision heads** are trained output layers that a model carries for decisions.
 [MLX decision heads](#mlx-decision-heads) run such a model,
 such as Cloudflare's [Clef](https://huggingface.co/Cloudflare/clef).
@@ -76,6 +80,8 @@ and [OpenRouter](https://openrouter.ai/docs/api/api-reference/alphadecisions/sub
 at `/api/alpha/decisions`, which its documentation marks as alpha.
 The package is not tested against them.
 To try one, set the path and limits of the [System One](#system-one) backend.
+[NVIDIA Nemotron 3.5 Decision](#nvidia-nemotron-35-decision)
+shows a configuration for vLLM and SGLang.
 
 The package has no backend for two other interfaces:
 OpenAI's [Decisions API](https://developers.openai.com/api/reference/go/resources/decisions/index.md),
@@ -440,6 +446,117 @@ The d1 support has these limits:
   use a different prompt and readout, which `.d1LFM2` doesn't follow,
   and `.automatic` doesn't select it for them.
 
+#### NVIDIA Nemotron 3.5 Decision on MLX
+
+`MLXDecisionModel` also runs NVIDIA's
+[Nemotron 3.5 Decision 8B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16),
+which reads the state and each question with attention in both directions
+and reads each answer at a readout token.
+To run it, convert the BF16 checkpoint with mlx-lm,
+and add the checkpoint's decision and tokenizer files to the result:
+
+```sh
+uvx --from mlx-lm mlx_lm.convert --hf-path nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16 \
+    --mlx-path Nemotron-3.5-Decision-8B-MLX-8bit -q --q-bits 8 --q-group-size 64
+uvx --from huggingface_hub hf download nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16 \
+    decision.json decision_template.jinja tokenizer.json tokenizer_config.json special_tokens_map.json \
+    --local-dir Nemotron-3.5-Decision-8B-MLX-8bit
+```
+
+The tests used mlx-lm 0.32.2 for the conversion.
+The download replaces mlx-lm's copy of the tokenizer configuration with the checkpoint's own.
+
+```swift
+let model = MLXDecisionModel(
+    modelID: "Nemotron-3.5-Decision-8B-MLX-8bit",
+    directory: URL(fileURLWithPath: "path/to/Nemotron-3.5-Decision-8B-MLX-8bit"),
+    promptFormat: .nemotronDecision(layout: .stateSeesNoQuestions)
+)
+```
+
+The 8-bit conversion is 8.4 GB.
+The model reads `config.json` when it loads,
+and uses the `.nemotronDecision` format when `architectures` includes `NemotronForDecision`,
+as vLLM and SGLang do.
+Any other format throws `DecisionError.unsupportedOption` for this model,
+and `.nemotronDecision` throws it for any other model.
+The format follows `decision_utils.py` in the BF16 repository:
+the prompt template in `decision_template.jinja`, not the chat template,
+the option codes, temperatures, and limits in `decision.json`,
+and the logits of the option codes at the readout token, followed by a softmax.
+This is readout scoring, not next-token scoring:
+the readout token is part of the input,
+and the option codes are the whole answer space,
+so each answer's `allowedAnswerMass` diagnostic is 1.
+The text of a control token in the state or a question, such as `<|im_end|>`,
+is encoded as ordinary text, as Transformers does with `sanitize_control_tokens`.
+For that encoding, the model builds a second tokenizer without added tokens
+from `tokenizer.json` and `tokenizer_config.json`.
+Before its first read, the model checks that every option code is one known token,
+that the state-end token is an added token,
+and that these tokens and the readout token are in the model's vocabulary;
+a mismatch between the tokenizer and `decision.json` throws `DecisionError.modelUnavailable`.
+
+`layout:` selects the checkpoint's mode:
+
+- `.stateSeesOwnQuestion` is accuracy mode.
+  Each question runs in its own forward pass with a copy of the state,
+  and the state attends to the question.
+- `.stateSeesNoQuestions` is throughput mode.
+  The state runs once, attending only to itself,
+  and each question then runs on a copy of the state's keys and values.
+  A session keeps the state's keys and values for its next request with the same state,
+  and drops them when the model is removed from the cache and loads again.
+  Each answer's `duration` diagnostic includes a share of the state's forward pass.
+- `nil`, the default, uses the layout in `decision.json`, which is accuracy mode.
+
+In throughput mode, `decision_utils.py` packs the state and all the questions into one read,
+and rejects a request whose read has more than 131,072 tokens
+or more than 1,024 option codes in total (`max_candidates_per_read`).
+This model reads each question in its own forward pass after the state,
+so it checks the tokens of the state and each question alone,
+and `max_candidates_per_read` doesn't apply.
+It can answer a request that `decision_utils.py` rejects,
+such as five questions with 256 options each.
+
+With `.nemotronDecision`, the model's `capabilities` have no fixed limits,
+and a request over the checkpoint's limits,
+512 questions, 256 options or levels, and 131,072 tokens in one read,
+throws when the model reads it.
+With `.automatic`, the capabilities keep the limits of the other formats,
+26 options and 10 levels,
+because they can't depend on a model that hasn't loaded.
+
+For six cases with text and JSON states,
+including a binary question with and without criteria,
+a choice with six options, two of them without a description,
+a score with seven levels, a state with control tokens,
+and a request with three questions,
+the token IDs of every read match Transformers 5.23 running the checkpoint's own code.
+In both modes, the probabilities match that code within 0.020
+when its BF16 weights go through the same 8-bit round trip,
+and within 0.054 of the unquantized BF16 weights,
+with the same top answer in every case.
+The reference computes in bfloat16 and this model in float32,
+which accounts for some of the difference.
+
+The Nemotron support has these limits:
+
+- The model reads text and JSON states only.
+  A state with attachments throws `DecisionError.unsupportedState`,
+  and so does a JSON state with NaN or an infinity,
+  which `decision_utils.py` also rejects.
+- The checkpoint's third layout, `state_sees_all_questions`, isn't supported.
+  A checkpoint whose `decision.json` selects it needs an explicit `layout:`.
+- A JSON state is written with sorted keys,
+  and whole numbers below 2^53 as integers, as with d1.
+- `systemPrompt`, `closedThinkFallback`, `rotationDebiasing`, `prefixCaching`,
+  and `maximumBatchSize` don't apply.
+  Each question runs in its own forward pass.
+- Confidence is the entropy measure of the other local models,
+  not the confidence that the servers report.
+- Only the 8-bit conversion was tested.
+
 ### MLX decision heads
 
 `MLXHeadDecisionModel` runs a model that has its own trained decision head.
@@ -772,6 +889,66 @@ audio or video, or images in question instructions,
 and it does not ask `box` questions.
 `SystemOneDecisionModel.jev(…)` and `SystemOneDecisionModel.ollama(…)` send no image attachments.
 
+#### NVIDIA Nemotron 3.5 Decision
+
+[NVIDIA Nemotron 3.5 Decision](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16)
+is an 8B decision model,
+which vLLM, SGLang, and `transformers serve` answer at `/v1/systemone`.
+For vLLM or SGLang,
+pass the server's URL, the model ID, and the limits of the checkpoint's `decision.json`:
+
+```swift
+let model = try SystemOneDecisionModel(
+    baseURL: URL(string: "http://127.0.0.1:8000")!,
+    modelID: "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16",
+    capabilities: DecisionCapabilities(
+        maximumQuestions: 512,
+        maximumChoiceOptions: 256,
+        maximumScoreLevels: 256,
+        probabilitySource: .native
+    )
+)
+```
+
+By default, the server reads each question with its own copy of the state,
+which the model card calls accuracy mode.
+vLLM and SGLang also have a throughput mode,
+which reads the state once for all the questions in a request.
+In that mode, the state can't attend to the questions, so answers can change.
+To use throughput mode for every request, add this field to `extraBody`:
+
+```swift
+extraBody: ["read_kwargs": ["decision_attention_layout": "state_sees_no_questions"]]
+```
+
+To use it for one request,
+set the same field in `options[custom: SystemOneDecisionModel.self]`.
+The package has no preset for this model,
+because the limits and the mode depend on the server:
+
+- `transformers serve` 5.23 accepts at most 64 questions,
+  and at most 26 options or levels in a question,
+  so pass `maximumQuestions: 64`, `maximumChoiceOptions: 26`, and `maximumScoreLevels: 26`.
+  It rejects `read_kwargs`, so it has accuracy mode only.
+  It also rejects a JSON state that is a number, a Boolean, or `null`.
+  Its decision models don't include this architecture,
+  so it loads the model only from the checkpoint's own Python files,
+  which needs `transformers serve --trust-remote-code`.
+  That option runs the repository's Python code on the server,
+  so review `modeling_nemotron_decision.py` and `decision_utils.py` at a pinned revision
+  before you turn it on.
+- Each server also limits the tokens in one read,
+  such as vLLM's `--max-model-len`.
+  The model can't check this limit before it sends a request.
+
+An option without a description is sent with a `null` meaning,
+which the checkpoint's `decision_utils.py` writes into the prompt as `null`,
+and which vLLM documents for a choice without a description.
+The checkpoint reads text and JSON only,
+so don't set an image encoding.
+The tests check the request bytes and a response that follows vLLM's documentation;
+no server has been run against them.
+
 ### Gemini
 
 `GeminiDecisionModel` sends each batch to `POST /v1beta/decisions`
@@ -923,6 +1100,7 @@ The repository uses [mise](https://mise.jdx.dev/) tasks:
 | `mise run test:mlx` | Run the MLX integration tests. Downloads Qwen3 4B. |
 | `mise run test:mlx:head` | Run the MLX decision head integration tests. Downloads Clef-flash 4-bit. |
 | `mise run test:mlx:d1` | Run the Liquid AI d1 integration tests. Downloads d1-3B 8-bit. |
+| `mise run test:mlx:nemotron` | Run the Nemotron 3.5 Decision integration tests. Needs `MLX_NEMOTRON_MODEL_DIRECTORY`. |
 | `mise run test:coreai` | Run the Core AI integration tests. Downloads Qwen3 0.6B. |
 | `mise run test:llama` | Run the tests with the Llama trait. Set `LLAMA_MODEL_PATH` to a GGUF file for inference tests. |
 
@@ -930,6 +1108,9 @@ MLX tasks need Xcode's Swift 6.4 or later and the Metal compiler.
 Core AI tasks need Xcode 27, and their integration tests run only on macOS 27.
 Set `MLX_HEAD_MODEL_DIRECTORY`, `MLX_D1_MODEL_DIRECTORY`, or `COREAI_MODEL_BUNDLE`
 to test a model from a local directory.
+The Nemotron tests need `MLX_NEMOTRON_MODEL_DIRECTORY`,
+set to an 8-bit conversion made as in
+[NVIDIA Nemotron 3.5 Decision on MLX](#nvidia-nemotron-35-decision-on-mlx).
 
 ## Related projects
 

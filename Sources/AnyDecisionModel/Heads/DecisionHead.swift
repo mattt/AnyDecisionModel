@@ -2,6 +2,7 @@ import Foundation
 
 #if MLX
     import MLX
+    import MLXLMCommon
     import MLXNN
 
     /// A trained decision head and the prompt format that it reads.
@@ -82,6 +83,37 @@ import Foundation
                 bits: quantization.bits,
                 mode: quantization.mode
             )
+        }
+
+        /// Replaces a model's output projection with an identity,
+        /// so that the model returns its final hidden states instead of token logits.
+        ///
+        /// - Returns: The original output projection.
+        static func replacingOutputProjection(in model: any LanguageModel) throws -> OutputEmbedding {
+            let projections = model.namedModules().filter { key, _ in
+                key == "lm_head" || key.hasSuffix(".lm_head")
+            }
+            guard projections.count == 1, let (key, module) = projections.first.map({ ($0.0, $0.1) }),
+                let projection = module as? Linear
+            else {
+                throw DecisionError.modelUnavailable(
+                    "The model has no separate output projection (lm_head), which the readout needs."
+                )
+            }
+            let embedding = OutputEmbedding(projection)
+            model.update(modules: ModuleChildren.unflattened([(key, HiddenStateProjection())]))
+            return embedding
+        }
+    }
+
+    /// A linear layer that returns its input, so that a model returns hidden states.
+    private final class HiddenStateProjection: Linear {
+        init() {
+            super.init(weight: MLXArray.zeros([1, 1]))
+        }
+
+        override func callAsFunction(_ x: MLXArray) -> MLXArray {
+            x
         }
     }
 #endif

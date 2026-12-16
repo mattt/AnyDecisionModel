@@ -53,5 +53,15 @@ import AnyDecisionModel
             #expect(MLXDecisionModel(modelID: "model", prefixCaching: true).promptFormat == .automatic)
             #expect(MLXDecisionModel(modelID: "model", promptFormat: .standard).promptFormat == .standard)
         }
+
+        @Test func nemotronDecisionFormatIsAvailableToClients() {
+            var model = MLXDecisionModel(modelID: "model", promptFormat: .nemotronDecision())
+            #expect(model.promptFormat == .nemotronDecision(layout: nil))
+            model.promptFormat = .nemotronDecision(layout: .stateSeesNoQuestions)
+            #expect(model.promptFormat != .nemotronDecision(layout: .stateSeesOwnQuestion))
+            let makeFormat: (MLXDecisionModel.AttentionLayout?) -> MLXDecisionModel.PromptFormat =
+                MLXDecisionModel.PromptFormat.nemotronDecision
+            #expect(makeFormat(nil) == .nemotronDecision())
+        }
     }
 #endif

@@ -21,6 +21,7 @@ import Foundation
     ///
     /// Choice options are labeled A to Z, so a choice can have at most 26 options.
     /// Score levels are labeled 0 to 9, so a score can have at most 10 levels.
+    /// ``PromptFormat/nemotronDecision(layout:)`` uses the checkpoint's codes and limits instead.
     ///
     /// Sessions share loaded weights.
     /// Each session keeps its own cache for the prompt prefix that contains the state,
@@ -33,7 +34,11 @@ import Foundation
     /// ```
     ///
     /// The model also runs Liquid AI's d1 decision models on LFM2-VL,
-    /// such as `LiquidAI/d1-3B-MLX-8bit`, with their own prompt and readout.
+    /// such as `LiquidAI/d1-3B-MLX-8bit`, with their own prompt and next-token readout.
+    /// It also runs NVIDIA's Nemotron Decision models, such as Nemotron 3.5 Decision 8B,
+    /// which don't read next-token probabilities:
+    /// the model reads the state and each question with attention in both directions,
+    /// and reads each answer from the logits of the option codes at a readout token.
     /// See ``PromptFormat``.
     public struct MLXDecisionModel: DecisionModel {
         /// How the model writes prompts and reads answers.
@@ -44,8 +49,10 @@ import Foundation
             /// Selects the format from the model's `config.json` when the model loads.
             ///
             /// A model whose `model_type` is `lfm2_vl`
-            /// and whose `auto_map.AutoModel` ends in `.D1Model` uses ``d1LFM2``,
-            /// and every other model uses ``standard``.
+            /// and whose `auto_map.AutoModel` ends in `.D1Model` uses ``d1LFM2``.
+            /// A model whose `architectures` include `NemotronForDecision`
+            /// uses ``nemotronDecision(layout:)`` with the checkpoint's layout.
+            /// Every other model uses ``standard``.
             case automatic
 
             /// The package's prompt for causal language models.
@@ -72,6 +79,62 @@ import Foundation
             /// ``MLXDecisionModel/systemPrompt`` and ``MLXDecisionModel/closedThinkFallback``
             /// don't apply.
             case d1LFM2
+
+            /// The prompt, attention, and readout of NVIDIA's Nemotron Decision models,
+            /// such as Nemotron 3.5 Decision 8B.
+            ///
+            /// This follows `decision_utils.py` in the
+            /// [nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16)
+            /// repository.
+            /// The model reads the state and each question in one JSON object,
+            /// with attention in both directions,
+            /// and reads each answer from the logits of the option codes
+            /// at the question's readout token.
+            /// This is readout scoring, not next-token scoring:
+            /// the readout token is part of the input,
+            /// and the option codes are the question's whole answer space,
+            /// so each answer's ``DecisionSession/Diagnostics/allowedAnswerMass`` is 1.
+            /// The option codes, the temperatures, and the limits come from the checkpoint's `decision.json`.
+            /// The prompt comes from the checkpoint's `decision_template.jinja`, not its chat template.
+            /// The model directory must have the checkpoint's `decision.json`,
+            /// `decision_template.jinja`, and `tokenizer.json`,
+            /// and also `tokenizer_config.json`,
+            /// which the model reads to encode the text of a control token in a state or question.
+            ///
+            /// In throughput mode, each answer's ``DecisionSession/Diagnostics/duration``
+            /// includes a share of the time that the state's forward pass took.
+            ///
+            /// The state must be text or JSON, with finite numbers.
+            /// ``MLXDecisionModel/systemPrompt``, ``MLXDecisionModel/closedThinkFallback``,
+            /// ``MLXDecisionModel/rotationDebiasing``, ``MLXDecisionModel/prefixCaching``,
+            /// and ``MLXDecisionModel/maximumBatchSize`` don't apply.
+            ///
+            /// - Parameter layout: How the state and the questions attend to each other,
+            ///   or `nil` for the layout in the checkpoint's `decision.json`.
+            case nemotronDecision(layout: AttentionLayout? = nil)
+        }
+
+        /// How a Nemotron Decision model's state and questions attend to each other.
+        ///
+        /// See ``PromptFormat/nemotronDecision(layout:)``.
+        #if hasAttribute(nonexhaustive)
+            @nonexhaustive
+        #endif
+        public enum AttentionLayout: Hashable, Sendable {
+            /// The model reads each question with its own copy of the state,
+            /// and the state attends to the question.
+            ///
+            /// This is the checkpoint's accuracy mode, `state_sees_own_question`.
+            /// Each question costs one forward pass over the state and the question.
+            case stateSeesOwnQuestion
+
+            /// The model reads the state once, attending only to itself,
+            /// and then reads each question after it.
+            ///
+            /// This is the checkpoint's throughput mode, `state_sees_no_questions`.
+            /// Each question costs one forward pass over the question's tokens only.
+            /// A session keeps the state's keys and values for its next request with the same state.
+            case stateSeesNoQuestions
         }
 
         /// The default system prompt for local decision models.
@@ -150,7 +213,8 @@ import Foundation
         /// How the model writes prompts and reads answers.
         ///
         /// It defaults to ``PromptFormat/automatic``,
-        /// which uses ``PromptFormat/d1LFM2`` for d1 models on LFM2-VL
+        /// which uses ``PromptFormat/d1LFM2`` for d1 models on LFM2-VL,
+        /// ``PromptFormat/nemotronDecision(layout:)`` for Nemotron Decision models,
         /// and ``PromptFormat/standard`` for other models.
         public var promptFormat: PromptFormat
 
@@ -250,8 +314,24 @@ import Foundation
             self.promptFormat = promptFormat
         }
 
+        /// The limits of the model's requests.
+        ///
+        /// With ``PromptFormat/nemotronDecision(layout:)``,
+        /// the limits come from the checkpoint's `decision.json`,
+        /// which the model reads when it loads,
+        /// so the capabilities have no fixed limit on questions, options, or levels,
+        /// and a request over the checkpoint's limits throws when the model reads it.
+        /// Every other format, including ``PromptFormat/automatic``,
+        /// allows 26 choice options and 10 score levels.
         public var capabilities: DecisionCapabilities {
-            DecisionCapabilities(
+            if case .nemotronDecision = promptFormat {
+                return DecisionCapabilities(
+                    maximumChoiceOptions: nil,
+                    maximumScoreLevels: nil,
+                    probabilitySource: .native
+                )
+            }
+            return DecisionCapabilities(
                 maximumChoiceOptions: TokenScoring.choiceLabels.count,
                 maximumScoreLevels: TokenScoring.scoreLabels.count,
                 probabilitySource: .native
@@ -269,22 +349,55 @@ import Foundation
 
         /// Removes this model's weights from the shared cache.
         ///
-        /// Existing sessions keep their loaded weights until they are released.
+        /// Requests in progress keep the weights until they finish.
+        /// A session's next request loads the weights again.
+        /// Sessions of a Nemotron Decision model drop their state's keys and values,
+        /// and a state that a request filled before the removal isn't kept.
         public func removeFromCache() {
             containerCache.remove(cacheKey)
+            NemotronDecisionStateCache.clearAll(forModelKey: cacheKey)
         }
 
         /// Removes all MLX decision models from the shared cache.
         public static func removeAllFromCache() {
             containerCache.removeAll()
+            NemotronDecisionStateCache.clearAll(forModelKey: nil)
         }
 
         /// Returns the format that applies to a loaded model.
         ///
-        /// - Parameter declaresD1LFM2: Whether the model's `config.json` declares a d1 model.
-        func resolvedFormat(declaresD1LFM2: Bool) -> PromptFormat {
+        /// - Parameters:
+        ///   - declaresD1LFM2: Whether the model's `config.json` declares a d1 model.
+        ///   - declaresNemotronDecision: Whether the model's `config.json` declares a Nemotron Decision model.
+        func resolvedFormat(declaresD1LFM2: Bool, declaresNemotronDecision: Bool = false) -> PromptFormat {
             guard promptFormat == .automatic else { return promptFormat }
+            if declaresNemotronDecision { return .nemotronDecision() }
             return declaresD1LFM2 ? .d1LFM2 : .standard
+        }
+
+        /// Returns the format that applies to a loaded model,
+        /// after checking that the format can read the model.
+        ///
+        /// - Throws: ``DecisionError/unsupportedOption(_:)``
+        ///   if the format is ``PromptFormat/nemotronDecision(layout:)`` and the model isn't a Nemotron Decision model,
+        ///   or if the model is a Nemotron Decision model and the format is another one.
+        ///   A Nemotron Decision model's output projection reads only its option codes,
+        ///   so the other formats can't read it.
+        func resolvedFormat(for loaded: LoadedModel) throws -> PromptFormat {
+            let format = resolvedFormat(
+                declaresD1LFM2: loaded.declaresD1LFM2,
+                declaresNemotronDecision: loaded.nemotronDecision != nil
+            )
+            let isNemotronFormat = if case .nemotronDecision = format { true } else { false }
+            if isNemotronFormat != (loaded.nemotronDecision != nil) {
+                throw DecisionError.unsupportedOption(
+                    isNemotronFormat
+                        ? "The nemotronDecision prompt format needs a model whose architectures include "
+                            + "NemotronForDecision."
+                        : "A Nemotron Decision model needs the nemotronDecision or automatic prompt format."
+                )
+            }
+            return format
         }
 
         /// Loads the model, or returns it from the shared cache.
@@ -292,6 +405,10 @@ import Foundation
         /// An LFM2-VL model (`model_type` `lfm2_vl`), such as d1, loads through `MLXVLM`,
         /// because `MLXLLM` doesn't have that architecture.
         /// Only the language model runs; the vision tower stays loaded but unused.
+        /// A Nemotron Decision model (`architectures` with `NemotronForDecision`)
+        /// loads through a factory that knows its `ministral3` model type,
+        /// with its `decision.json`, `decision_template.jinja`, and tokenizer files,
+        /// and its output projection is replaced so that the model returns hidden states.
         /// Every other model loads through `MLXLLM`.
         /// The loader depends only on `config.json`, not on ``promptFormat``,
         /// because models with the same directory or the same hub endpoint and model ID share a container.
@@ -323,10 +440,28 @@ import Foundation
                         configuration = try Data(contentsOf: snapshot.appendingPathComponent("config.json"))
                     }
                     let declaresD1LFM2 = D1LFM2Prompt.isD1LFM2Configuration(configuration)
+                    let declaresNemotronDecision = NemotronDecisionPrompt.isNemotronDecisionConfiguration(configuration)
                     let architecture = ModelArchitecture(configuration: configuration)
 
                     let container: ModelContainer
-                    if architecture == .lfm2VL {
+                    var nemotronDirectory: URL?
+                    if declaresNemotronDecision {
+                        var modelDirectory = directory
+                        if modelDirectory == nil {
+                            modelDirectory = try await downloader!.download(
+                                id: modelID,
+                                revision: "main",
+                                matching: ["*.safetensors", "*.json", "*.jinja"],
+                                useLatest: false,
+                                progressHandler: { _ in }
+                            )
+                        }
+                        nemotronDirectory = modelDirectory
+                        container = try await nemotronDecisionModelFactory.loadContainer(
+                            from: modelDirectory!,
+                            using: tokenizerLoader
+                        )
+                    } else if architecture == .lfm2VL {
                         var modelDirectory = directory
                         if modelDirectory == nil {
                             // These are the files that mlx-swift-lm's loaders download.
@@ -354,14 +489,26 @@ import Foundation
                             configuration: ModelConfiguration(id: modelID, revision: "main")
                         )
                     }
-                    await container.perform { context in
+                    let resourcesDirectory = nemotronDirectory
+                    let nemotronDecision = try await container.perform { context in
                         // A vision model's vision tower never runs, so it keeps its parameters.
                         convertFloatingPointParametersToFloat32(
                             context.model,
                             under: architecture == .lfm2VL ? "language_model" : nil
                         )
+                        return try resourcesDirectory.map {
+                            try NemotronDecisionResources(
+                                directory: $0,
+                                modelConfiguration: configuration,
+                                model: context.model
+                            )
+                        }
                     }
-                    return LoadedModel(container: container, declaresD1LFM2: declaresD1LFM2)
+                    return LoadedModel(
+                        container: container,
+                        declaresD1LFM2: declaresD1LFM2,
+                        nemotronDecision: nemotronDecision
+                    )
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -394,6 +541,9 @@ import Foundation
 
         /// Whether the model's `config.json` declares a d1 model.
         let declaresD1LFM2: Bool
+
+        /// The checkpoint files of a Nemotron Decision model, or `nil` for other models.
+        var nemotronDecision: NemotronDecisionResources? = nil
     }
 
     /// Converts a model's half-precision parameters to float32,
@@ -445,22 +595,39 @@ import Foundation
         var state: DecisionState?
     }
 
-    private final class MLXDecisionExecutor: DecisionModelExecutor {
+    final class MLXDecisionExecutor: DecisionModelExecutor {
         let model: MLXDecisionModel
         private let prefix = PrefixCache()
         private let tokenizer = Locked<(any MLXLMCommon.Tokenizer)?>(nil)
+
+        /// The tokenizer and the throughput state of Nemotron Decision reads,
+        /// bound to the container that produced them.
+        let nemotronState: NemotronDecisionStateCache
 
         /// The number of tokens evaluated per forward pass when filling a cache.
         private let prefillStepSize = 512
 
         init(model: MLXDecisionModel) {
             self.model = model
+            self.nemotronState = NemotronDecisionStateCache(modelKey: model.cacheKey)
         }
 
         func prewarm(for state: DecisionState) async throws {
             let loaded = try await model.loadModel()
+            let format = try model.resolvedFormat(for: loaded)
+            if case .nemotronDecision(let layout) = format, let resources = loaded.nemotronDecision {
+                let tokenizer = await nemotronState.tokenizer(for: loaded.container)
+                try await NemotronDecisionReader.prewarm(
+                    for: state,
+                    layout: layout,
+                    resources: resources,
+                    tokenizer: tokenizer,
+                    stateCache: nemotronState,
+                    container: loaded.container
+                )
+                return
+            }
             guard model.prefixCaching else { return }
-            let format = model.resolvedFormat(declaresD1LFM2: loaded.declaresD1LFM2)
             try await loaded.container.perform { context in
                 try self.preparePrefix(for: state, format: format, context: context)
             }
@@ -471,7 +638,20 @@ import Foundation
             let state = request.state
             let loaded = try await model.loadModel()
             let container = loaded.container
-            let format = model.resolvedFormat(declaresD1LFM2: loaded.declaresD1LFM2)
+            let format = try model.resolvedFormat(for: loaded)
+
+            if case .nemotronDecision(let layout) = format, let resources = loaded.nemotronDecision {
+                return try await NemotronDecisionReader.decide(
+                    request,
+                    layout: layout,
+                    model: model,
+                    resources: resources,
+                    tokenizer: nemotronState.tokenizer(for: container),
+                    stateCache: nemotronState,
+                    container: container
+                )
+            }
+
             let tokenizer = await tokenizer(from: container)
 
             // Check every token mapping before running inference.
@@ -497,7 +677,7 @@ import Foundation
                         return PlannedPrompt(order: order, tokenMap: rendered.tokenGroups, d1Question: rendered)
                     }
                     return Plan(question: question, prompts: prompts)
-                case .automatic, .standard:
+                case .automatic, .standard, .nemotronDecision:
                     let tokenMap = try TokenScoring.tokenMap(for: labels, index: index, encode: encode)
                     let prompts = rotations.map { PlannedPrompt(order: $0, tokenMap: tokenMap, d1Question: nil) }
                     return Plan(question: question, prompts: prompts)

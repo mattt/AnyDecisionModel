@@ -25,6 +25,7 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", .upToNextMinor(from: "3.33.0")),
         .package(url: "https://github.com/huggingface/swift-huggingface", "0.9.0" ..< "2.0.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.4.0"),
+        .package(url: "https://github.com/huggingface/swift-jinja", "2.4.2" ..< "4.0.0"),
         .package(url: "https://github.com/john-rocky/coreai-kit", from: "0.7.3"),
         .package(url: "https://github.com/mattt/llama.swift", .upToNextMajor(from: "3.0.0")),
         .package(url: "https://github.com/apple/swift-http-types", from: "1.5.0"),
@@ -71,6 +72,16 @@ let package = Package(
                     name: "Tokenizers",
                     package: "swift-transformers",
                     condition: .when(traits: ["MLX", "CoreAI"])
+                ),
+                .product(
+                    name: "Hub",
+                    package: "swift-transformers",
+                    condition: .when(traits: ["MLX"])
+                ),
+                .product(
+                    name: "Jinja",
+                    package: "swift-jinja",
+                    condition: .when(traits: ["MLX"])
                 ),
                 .product(
                     name: "CoreAIKit",

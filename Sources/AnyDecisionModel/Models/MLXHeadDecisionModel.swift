@@ -211,7 +211,7 @@ import Foundation
             // (mlx-swift-lm 3.32 loads only the files in model.safetensors.index.json.)
             let container = try await Self.loadBackbone(from: directory, excluding: Set(Head.fileNames))
             let outputEmbedding = try await container.perform { context in
-                try Self.replaceOutputProjection(in: context.model)
+                try OutputEmbedding.replacingOutputProjection(in: context.model)
             }
             return LoadedHeadModel(container: container, head: head, outputEmbedding: outputEmbedding)
         }
@@ -229,26 +229,6 @@ import Foundation
                 from: backboneDirectory,
                 using: #huggingFaceTokenizerLoader()
             )
-        }
-
-        /// Replaces the backbone's output projection with an identity,
-        /// so that the backbone returns its final hidden states instead of token logits.
-        ///
-        /// - Returns: The original output projection.
-        private static func replaceOutputProjection(in model: any LanguageModel) throws -> OutputEmbedding {
-            let projections = model.namedModules().filter { key, _ in
-                key == "lm_head" || key.hasSuffix(".lm_head")
-            }
-            guard projections.count == 1, let (key, module) = projections.first.map({ ($0.0, $0.1) }),
-                let projection = module as? Linear
-            else {
-                throw DecisionError.modelUnavailable(
-                    "The backbone has no separate output projection (lm_head), which the head reads."
-                )
-            }
-            let embedding = OutputEmbedding(projection)
-            model.update(modules: ModuleChildren.unflattened([(key, HiddenStateProjection())]))
-            return embedding
         }
     }
 
@@ -271,17 +251,6 @@ import Foundation
     }
 
     private let loadCache = ModelCache<any Sendable>()
-
-    /// A linear layer that returns its input, so that a backbone returns hidden states.
-    private final class HiddenStateProjection: Linear {
-        init() {
-            super.init(weight: MLXArray.zeros([1, 1]))
-        }
-
-        override func callAsFunction(_ x: MLXArray) -> MLXArray {
-            x
-        }
-    }
 
     // MARK: - Executor
 
