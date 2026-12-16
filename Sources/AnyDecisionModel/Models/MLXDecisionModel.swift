@@ -338,13 +338,16 @@ import Foundation
         /// Removes this model's weights from the shared cache.
         ///
         /// Existing sessions keep their loaded weights until they are released.
+        /// Sessions of a Nemotron Decision model drop their state's keys and values.
         public func removeFromCache() {
             containerCache.remove(cacheKey)
+            NemotronDecisionStateCache.clearAll(forModelKey: cacheKey)
         }
 
         /// Removes all MLX decision models from the shared cache.
         public static func removeAllFromCache() {
             containerCache.removeAll()
+            NemotronDecisionStateCache.clearAll(forModelKey: nil)
         }
 
         /// Returns the format that applies to a loaded model.
@@ -578,24 +581,28 @@ import Foundation
         var state: DecisionState?
     }
 
-    private final class MLXDecisionExecutor: DecisionModelExecutor {
+    final class MLXDecisionExecutor: DecisionModelExecutor {
         let model: MLXDecisionModel
         private let prefix = PrefixCache()
-        private let nemotronState = NemotronDecisionStateCache()
         private let tokenizer = Locked<(any MLXLMCommon.Tokenizer)?>(nil)
+
+        /// The tokenizer and the throughput state of Nemotron Decision reads,
+        /// bound to the container that produced them.
+        let nemotronState: NemotronDecisionStateCache
 
         /// The number of tokens evaluated per forward pass when filling a cache.
         private let prefillStepSize = 512
 
         init(model: MLXDecisionModel) {
             self.model = model
+            self.nemotronState = NemotronDecisionStateCache(modelKey: model.cacheKey)
         }
 
         func prewarm(for state: DecisionState) async throws {
             let loaded = try await model.loadModel()
             let format = try model.resolvedFormat(for: loaded)
             if case .nemotronDecision(let layout) = format, let resources = loaded.nemotronDecision {
-                let tokenizer = await tokenizer(from: loaded.container)
+                let tokenizer = await nemotronState.tokenizer(for: loaded.container)
                 try await NemotronDecisionReader.prewarm(
                     for: state,
                     layout: layout,
@@ -618,7 +625,6 @@ import Foundation
             let loaded = try await model.loadModel()
             let container = loaded.container
             let format = try model.resolvedFormat(for: loaded)
-            let tokenizer = await tokenizer(from: container)
 
             if case .nemotronDecision(let layout) = format, let resources = loaded.nemotronDecision {
                 return try await NemotronDecisionReader.decide(
@@ -626,11 +632,13 @@ import Foundation
                     layout: layout,
                     model: model,
                     resources: resources,
-                    tokenizer: tokenizer,
+                    tokenizer: nemotronState.tokenizer(for: container),
                     stateCache: nemotronState,
                     container: container
                 )
             }
+
+            let tokenizer = await tokenizer(from: container)
 
             // Check every token mapping before running inference.
             let encode = { (text: String) in tokenizer.encode(text: text, addSpecialTokens: false) }

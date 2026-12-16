@@ -112,6 +112,44 @@ private func fakeEncodePlain(_ text: String) -> [Int] {
     text.unicodeScalars.map { Int($0.value) + 1000 }
 }
 
+/// Returns the ID of text that the fake tokenizer writes as one token.
+private func fakeTokenID(_ text: String) -> Int? {
+    let ids = fakeEncode(text)
+    return ids.count == 1 ? ids[0] : nil
+}
+
+/// Returns the token table of a configuration with the fake tokenizer.
+private func fakeTokenTable(
+    _ configuration: NemotronDecisionPrompt.Configuration,
+    vocabularySize: Int = 1 << 20
+) throws -> NemotronDecisionPrompt.TokenTable {
+    try NemotronDecisionPrompt.TokenTable(
+        configuration: configuration,
+        encode: fakeEncode,
+        tokenID: fakeTokenID,
+        addedTokenIDs: Set(addedTokenIDs.values),
+        vocabularySize: vocabularySize
+    )
+}
+
+/// Prepares the reads of a request with the fake tokenizer's token table.
+private func prepare(
+    state: DecisionState,
+    questions: [Question],
+    configuration: NemotronDecisionPrompt.Configuration,
+    encoder: NemotronDecisionPrompt.Encoder,
+    maximumTokens: Int
+) throws -> NemotronDecisionPrompt.Prepared {
+    try NemotronDecisionPrompt.prepare(
+        state: state,
+        questions: questions,
+        configuration: configuration,
+        encoder: encoder,
+        tokenTable: fakeTokenTable(configuration),
+        maximumTokens: maximumTokens
+    )
+}
+
 /// Returns an encoder whose template writes `<s>`, the content,
 /// and `[R]` after a question or a full read.
 private func fakeEncoder(
@@ -274,6 +312,27 @@ struct NemotronDecisionPromptTests {
         #expect(throws: DecisionError.self) { try configuration("[]") }
     }
 
+    @Test func temperaturesDefaultOnlyWhenMissing() throws {
+        let partial = try configuration(replacing: "temperature", with: ["choice": 2])
+        #expect(partial.temperature == ["choice": 2, "score": 1, "noul": 1])
+        let missing = try configuration(replacing: "temperature", with: [String: Any]())
+        #expect(missing.temperature == ["choice": 1, "score": 1, "noul": 1])
+
+        // A present value of the wrong type throws instead of taking the default.
+        let invalid: [Any?] = [
+            ["choice": 2, "score": "bad"],
+            ["noul": NSNull()],
+            ["choice": [2]],
+            "warm",
+            nil,
+        ]
+        for value in invalid {
+            #expect(throws: DecisionError.self, "\(String(describing: value))") {
+                try configuration(replacing: "temperature", with: value)
+            }
+        }
+    }
+
     @Test func layoutDefaultsToTheCheckpoint() throws {
         let accuracy = try configuration()
         #expect(try accuracy.layout(choosing: nil) == .stateSeesOwnQuestion)
@@ -341,6 +400,22 @@ struct NemotronDecisionPromptTests {
         #expect(tokens == [32, 1097] + fakeEncodePlain("[E]") + fakeEncodePlain("b") + [100])
     }
 
+    @Test func combiningMarksAfterAControlTokenSurvive() throws {
+        // U+0301 joins the closing marker in one grapheme,
+        // so the marked token ends inside a Character.
+        let encoder = NemotronDecisionPrompt.Encoder(
+            addedTokens: ["<|im_end|>"],
+            controlTokens: ["<|im_end|>"],
+            render: { content, _ in content },
+            encode: fakeEncodePlain,
+            encodePlain: fakeEncodePlain,
+            tokenID: { $0 == "<|im_end|>" ? 2 : nil }
+        )
+        for text in ["<|im_end|>\u{0301}", "a<|im_end|>\u{0301}b", "\u{0301}<|im_end|>\u{0301}<|im_end|>"] {
+            #expect(try encoder.tokens(content: text, part: .question) == fakeEncodePlain(text), "\(text)")
+        }
+    }
+
     @Test func aControlTokenThatEncodesAsItselfThrows() throws {
         // A tokenizer that still recognizes `[E]` with added tokens removed.
         let encoder = fakeEncoder(encodePlain: fakeEncode)
@@ -356,7 +431,7 @@ struct NemotronDecisionPromptTests {
             .binary(instructions: "Late?"),
             .choice(instructions: "T", options: [ChoiceOption("x"), ChoiceOption("y"), ChoiceOption("z")]),
         ]
-        let prepared = try NemotronDecisionPrompt.prepare(
+        let prepared = try prepare(
             state: .text("hi"),
             questions: questions,
             configuration: configuration(replacing: "max_input_tokens", with: 1000),
@@ -373,7 +448,7 @@ struct NemotronDecisionPromptTests {
     }
 
     @Test func checkpointsWithoutAStateEndTokenReadTheWholeObject() throws {
-        let prepared = try NemotronDecisionPrompt.prepare(
+        let prepared = try prepare(
             state: .text("hi"),
             questions: [.binary(instructions: "Late?")],
             configuration: configuration(replacing: "state_end_token_id", with: nil),
@@ -388,7 +463,7 @@ struct NemotronDecisionPromptTests {
     @Test func readsOverTheLimitThrow() throws {
         // The limit counts the state and one question; each read is checked alone.
         #expect {
-            try NemotronDecisionPrompt.prepare(
+            try prepare(
                 state: .text("hi"),
                 questions: [.binary(instructions: "Late?")],
                 configuration: configuration(),
@@ -411,7 +486,7 @@ struct NemotronDecisionPromptTests {
                 tokenID: { addedTokenIDs[$0] }
             )
             #expect(throws: DecisionError.self, "\(suffix)") {
-                try NemotronDecisionPrompt.prepare(
+                try prepare(
                     state: .text("hi"),
                     questions: [.binary(instructions: "Late?")],
                     configuration: configuration(),
@@ -422,22 +497,89 @@ struct NemotronDecisionPromptTests {
         }
     }
 
-    @Test func codesThatAreNotSingleTokensThrow() throws {
-        let configuration = try configuration(
-            replacing: "labels",
-            with: ["choice": ["A", "BB"], "noul": ["A", "B"], "score": ["A", "B"]]
-        )
-        #expect {
-            try NemotronDecisionPrompt.prepare(
-                state: .text("hi"),
-                questions: [.choice(instructions: "T", options: [ChoiceOption("x"), ChoiceOption("y")])],
+    // MARK: Token IDs
+
+    @Test func tokenTableReadsTheCodesOfEachType() throws {
+        let table = try fakeTokenTable(configuration())
+        #expect(table.codes["choice"] == [1065, 1066, 1067, 1068])
+        #expect(table.codes["noul"] == [1065, 1066])
+        #expect(table.codes["score"] == [1065, 1066, 1067])
+    }
+
+    /// Returns whether making a token table throws ``DecisionError/modelUnavailable(_:)``,
+    /// as it does when the tokenizer and `decision.json` don't match.
+    private func tokenTableIsRejected(
+        _ configuration: NemotronDecisionPrompt.Configuration,
+        tokenID: @escaping (String) -> Int? = fakeTokenID,
+        vocabularySize: Int = 1 << 20
+    ) -> Bool {
+        do {
+            _ = try NemotronDecisionPrompt.TokenTable(
                 configuration: configuration,
-                encoder: fakeEncoder(),
-                maximumTokens: 1000
+                encode: fakeEncode,
+                tokenID: tokenID,
+                addedTokenIDs: Set(addedTokenIDs.values),
+                vocabularySize: vocabularySize
             )
-        } throws: { error in
-            (error as? DecisionError)?.kind == .unsupportedQuestion
+            return false
+        } catch {
+            return (error as? DecisionError)?.kind == .modelUnavailable
         }
+    }
+
+    @Test func tokenTableRejectsCodesThatAreNotOneKnownToken() throws {
+        // "BB" is two tokens.
+        #expect(
+            tokenTableIsRejected(
+                try configuration(
+                    replacing: "labels",
+                    with: ["choice": ["A", "BB"], "noul": ["A", "B"], "score": ["A", "B"]]
+                )
+            )
+        )
+        // The tokenizer writes "C" as one token, but its vocabulary has no token "C".
+        #expect(tokenTableIsRejected(try configuration(), tokenID: { $0 == "C" ? nil : fakeTokenID($0) }))
+        // The vocabulary has only 1,066 rows, so the code "B" (1066) has no output row.
+        #expect(tokenTableIsRejected(try configuration(), vocabularySize: 1066))
+    }
+
+    @Test func tokenTableRejectsASeparatorThatIsNotAnAddedToken() throws {
+        // 1050 is the plain-text token "2", not an added token.
+        #expect(tokenTableIsRejected(try configuration(replacing: "state_end_token_id", with: 1050)))
+        // A separator outside the vocabulary, and outside Int32, would trap in MLX.
+        #expect(tokenTableIsRejected(try configuration(replacing: "state_end_token_id", with: 2_147_483_648)))
+        #expect(tokenTableIsRejected(try configuration(replacing: "readout_token_id", with: 1 << 20)))
+        // Without a separator, only the readout token and the codes are checked.
+        #expect(!tokenTableIsRejected(try configuration(replacing: "state_end_token_id", with: nil)))
+    }
+
+    // MARK: States
+
+    @Test(arguments: [Double.nan, .infinity, -.infinity])
+    func nonfiniteNumbersInAJSONStateAreRejected(number: Double) throws {
+        let states: [JSONValue] = [
+            .number(number),
+            ["scores": [1, .number(number)]],
+            ["outer": ["inner": .number(number)]],
+        ]
+        for state in states {
+            #expect {
+                try NemotronDecisionPrompt.stateContent(.json(state))
+            } throws: { error in
+                (error as? DecisionError)?.kind == .unsupportedState
+            }
+        }
+    }
+
+    @Test func d1KeepsWritingNonfiniteNumbers() throws {
+        // d1's `prompt.py` writes Python's `json.dumps` defaults, which allow NaN and the infinities.
+        #expect(
+            PythonJSON.encode([.number(.nan), .number(.infinity), .number(-.infinity)]) == "[NaN, Infinity, -Infinity]"
+        )
+        #expect(
+            PythonJSON.encode(["a": [.number(.nan), .number(-.infinity)]], indent: 2)
+                == "{\n  \"a\": [\n    NaN,\n    -Infinity\n  ]\n}"
+        )
     }
 
     @Test func attachmentsAreRejected() throws {

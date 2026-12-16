@@ -173,7 +173,7 @@ import Testing
             )[0]
 
             let stateCache = NemotronDecisionStateCache()
-            let layers = try NemotronDecisionReader.fillState(state, stateCache: stateCache, model: model)
+            let layers = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: model, model: model)
             let read = NemotronDecisionReader.forward(question, cache: layers.map { $0.copy() }, model: model)
             #expect(largestDifference(read, packed[state.count...]) < float32Tolerance)
         }
@@ -185,22 +185,68 @@ import Testing
             let second = tokens(11, seed: 6)
 
             let stateCache = NemotronDecisionStateCache()
-            let layers = try NemotronDecisionReader.fillState(state, stateCache: stateCache, model: model)
+            let layers = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: model, model: model)
             _ = NemotronDecisionReader.forward(first, cache: layers.map { $0.copy() }, model: model)
             let after = NemotronDecisionReader.forward(second, cache: layers.map { $0.copy() }, model: model)
             #expect(layers.allSatisfy { $0.offset == state.count })
 
             // The cache is reused for the same tokens.
-            let again = try NemotronDecisionReader.fillState(state, stateCache: stateCache, model: model)
+            let again = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: model, model: model)
             #expect(ObjectIdentifier(again[0] as AnyObject) == ObjectIdentifier(layers[0] as AnyObject))
 
             let fresh = try NemotronDecisionReader.fillState(
                 state,
                 stateCache: NemotronDecisionStateCache(),
+                owner: model,
                 model: model
             )
             let alone = NemotronDecisionReader.forward(second, cache: fresh.map { $0.copy() }, model: model)
             #expect(largestDifference(after, alone) < float32Tolerance)
+        }
+
+        @Test func theStateIsReusedOnlyByTheOwnerThatFilledIt() throws {
+            let model = try tinyModel()
+            let state = tokens(12, seed: 8)
+            let owner = NSObject()
+            let stateCache = NemotronDecisionStateCache(modelKey: "test:\(UUID())")
+
+            let first = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: owner, model: model)
+            _ = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: owner, model: model)
+            #expect(stateCache.stateEvaluationCount == 1)
+
+            // Another owner, such as the container of a reload, evaluates the state again.
+            let reloaded = NSObject()
+            let second = try NemotronDecisionReader.fillState(
+                state,
+                stateCache: stateCache,
+                owner: reloaded,
+                model: model
+            )
+            #expect(stateCache.stateEvaluationCount == 2)
+            #expect(ObjectIdentifier(second[0] as AnyObject) != ObjectIdentifier(first[0] as AnyObject))
+
+            // The first owner's state was dropped when the second owner bound the cache.
+            _ = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: owner, model: model)
+            #expect(stateCache.stateEvaluationCount == 3)
+        }
+
+        @Test func removingTheModelFromTheCacheClearsItsSessionStates() throws {
+            let model = try tinyModel()
+            let state = tokens(12, seed: 9)
+            let owner = NSObject()
+            let key = "test:\(UUID())"
+            let stateCache = NemotronDecisionStateCache(modelKey: key)
+            let otherCache = NemotronDecisionStateCache(modelKey: "test:\(UUID())")
+            for cache in [stateCache, otherCache] {
+                _ = try NemotronDecisionReader.fillState(state, stateCache: cache, owner: owner, model: model)
+            }
+
+            NemotronDecisionStateCache.clearAll(forModelKey: key)
+            for cache in [stateCache, otherCache] {
+                _ = try NemotronDecisionReader.fillState(state, stateCache: cache, owner: owner, model: model)
+            }
+            #expect(stateCache.stateEvaluationCount == 2)
+            #expect(otherCache.stateEvaluationCount == 1)
         }
     }
 
@@ -265,6 +311,7 @@ import Testing
                     questions: testCase.questions.map(\.question),
                     configuration: resources.configuration,
                     encoder: resources.encoder(tokenizer: tokenizer),
+                    tokenTable: resources.tokenTable(tokenizer: tokenizer),
                     maximumTokens: resources.maximumTokens
                 )
                 let accuracy = try #require(testCase.layouts["state_sees_own_question"])
@@ -362,7 +409,7 @@ import Testing
             }
         }
 
-        @Test func throughputSessionsReadTheStateOnce() async throws {
+        @Test func throughputSessionsReadTheStateOnceForEachLoad() async throws {
             let fixture = try NemotronDecisionFixture.load()
             let testCase = try #require(fixture.cases.first { $0.name == "text-three-questions" })
             let questions = testCase.questions.map(\.question)
@@ -370,16 +417,63 @@ import Testing
             let stateLength = try #require(read.stateLength)
 
             let model = try makeNemotronModel(promptFormat: .nemotronDecision(layout: .stateSeesNoQuestions))
-            let session = DecisionSession(model: model, state: testCase.state.state)
-            try await session.prewarm()
-            let first = try await session.decide(questions)
-            let second = try await session.decide(questions)
+            let executor = try #require(model.makeExecutor() as? MLXDecisionExecutor)
+            let request = DecisionRequest(state: testCase.state.state, questions: questions)
+            try await executor.prewarm(for: request.state)
+            #expect(executor.nemotronState.stateEvaluationCount == 1)
+            let first = try await executor.decide(request)
+            let second = try await executor.decide(request)
+            #expect(executor.nemotronState.stateEvaluationCount == 1)
             #expect(first.answers == second.answers)
+
+            // After eviction, the reloaded weights evaluate the state again.
+            model.removeFromCache()
+            let third = try await executor.decide(request)
+            #expect(executor.nemotronState.stateEvaluationCount == 2)
+            #expect(third.answers == first.answers)
             #expect(first.usage.inputTokenCount == read.inputIDs.count)
             #expect(first.diagnostics.allSatisfy { $0.cachedTokenCount == stateLength })
             #expect(
                 first.diagnostics.map(\.evaluatedTokenCount).reduce(0, +) == read.inputIDs.count - stateLength
             )
+        }
+
+        @Test func aDecisionFileThatDoesNotMatchTheTokenizerIsRejected() async throws {
+            let loaded = try await makeNemotronModel().loadModel()
+            let resources = try #require(loaded.nemotronDecision)
+            let tokenizer = await loaded.container.tokenizer
+            func table(_ edit: (inout [String: Any]) -> Void) throws -> NemotronDecisionPrompt.TokenTable {
+                let directory = try #require(ProcessInfo.processInfo.environment["MLX_NEMOTRON_MODEL_DIRECTORY"])
+                let data = try Data(contentsOf: URL(fileURLWithPath: directory).appendingPathComponent("decision.json"))
+                var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                edit(&object)
+                return try NemotronDecisionPrompt.TokenTable(
+                    configuration: NemotronDecisionPrompt.Configuration(
+                        data: JSONSerialization.data(withJSONObject: object)
+                    ),
+                    encode: { tokenizer.encode(text: $0, addSpecialTokens: false) },
+                    tokenID: { tokenizer.convertTokenToId($0) },
+                    addedTokenIDs: resources.addedTokenIDs,
+                    vocabularySize: resources.vocabularySize
+                )
+            }
+            // The checkpoint's own files match.
+            let codes = try table { _ in }.codes
+            #expect(codes["choice"]?.count == 256)
+
+            let mismatches: [(String, (inout [String: Any]) -> Void)] = [
+                // 5000 is an ordinary token, not an added one.
+                ("separator", { $0["state_end_token_id"] = 5000 }),
+                ("separator outside the vocabulary", { $0["state_end_token_id"] = 2_147_483_648 }),
+                ("readout outside the vocabulary", { $0["readout_token_id"] = 131_072 }),
+                (
+                    "code that is several tokens",
+                    { $0["labels"] = ["choice": ["A", "B C"], "noul": ["A", "B"], "score": ["A"]] }
+                ),
+            ]
+            for (name, edit) in mismatches {
+                #expect(throws: DecisionError.self, "\(name)") { try table(edit) }
+            }
         }
 
         @Test func requestsOverTheCheckpointLimitsThrow() async throws {

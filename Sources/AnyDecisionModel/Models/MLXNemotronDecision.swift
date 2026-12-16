@@ -46,6 +46,12 @@ import Foundation
         /// The added tokens that user text can't write as tokens.
         let controlTokens: [String]
 
+        /// The IDs of the added tokens.
+        let addedTokenIDs: Set<Int>
+
+        /// The number of rows in the model's output projection, from `config.json`.
+        let vocabularySize: Int
+
         /// The largest number of tokens in one read.
         let maximumTokens: Int
 
@@ -54,6 +60,7 @@ import Foundation
 
         private let directory: URL
         private let cachedPlainTokenizer = Locked<(any Tokenizers.Tokenizer)?>(nil)
+        private let cachedTokenTable = Locked<NemotronDecisionPrompt.TokenTable?>(nil)
 
         /// The files that a Nemotron Decision model needs besides the weights.
         static let fileNames = ["decision.json", "decision_template.jinja", "tokenizer.json"]
@@ -87,12 +94,13 @@ import Foundation
 
             let tokenizerData = try Data(contentsOf: directory.appendingPathComponent("tokenizer.json"))
             let tokenizerObject = try JSONSerialization.jsonObject(with: tokenizerData) as? [String: Any] ?? [:]
-            let added = (tokenizerObject["added_tokens"] as? [[String: Any]] ?? []).compactMap {
-                token -> (content: String, special: Bool)? in
+            let addedObjects = tokenizerObject["added_tokens"] as? [[String: Any]] ?? []
+            let added = addedObjects.compactMap { token -> (content: String, special: Bool)? in
                 guard let content = token["content"] as? String else { return nil }
                 return (content, token["special"] as? Bool ?? false)
             }
             addedTokens = added.map(\.content)
+            addedTokenIDs = Set(addedObjects.compactMap { $0["id"] as? Int })
 
             let tokenizerConfig =
                 (try? Data(contentsOf: directory.appendingPathComponent("tokenizer_config.json")))
@@ -121,6 +129,10 @@ import Foundation
             self.specialTokens = specialTokens
 
             let modelObject = try? JSONSerialization.jsonObject(with: modelConfiguration) as? [String: Any]
+            guard let vocabularySize = modelObject?["vocab_size"] as? Int, vocabularySize > 0 else {
+                throw DecisionError.modelUnavailable("config.json has no vocab_size.")
+            }
+            self.vocabularySize = vocabularySize
             let positions = modelObject?["max_position_embeddings"] as? Int ?? .max
             maximumTokens = min(configuration.maximumInputTokens, positions)
 
@@ -150,6 +162,24 @@ import Foundation
             )
         }
 
+        /// Returns the checked token IDs of the readout token, the state-end token, and the option codes.
+        ///
+        /// The table is built on first use, because it needs the container's tokenizer.
+        ///
+        /// - Throws: ``DecisionError/modelUnavailable(_:)`` if the tokenizer and `decision.json` don't match.
+        func tokenTable(tokenizer: any MLXLMCommon.Tokenizer) throws -> NemotronDecisionPrompt.TokenTable {
+            if let table = cachedTokenTable.withLock({ $0 }) { return table }
+            let table = try NemotronDecisionPrompt.TokenTable(
+                configuration: configuration,
+                encode: { tokenizer.encode(text: $0, addSpecialTokens: false) },
+                tokenID: { tokenizer.convertTokenToId($0) },
+                addedTokenIDs: addedTokenIDs,
+                vocabularySize: vocabularySize
+            )
+            cachedTokenTable.withLock { $0 = table }
+            return table
+        }
+
         /// Returns a tokenizer that recognizes no added tokens,
         /// as Transformers' `_encode_without_added_tokens` encodes text.
         ///
@@ -177,13 +207,117 @@ import Foundation
 
     // MARK: - Reads
 
-    /// The state's keys and values for one session's throughput reads.
+    /// One session's tokenizer and state keys and values for Nemotron Decision reads,
+    /// bound to the loaded model that produced them.
     ///
-    /// The cache is read and written only inside `ModelContainer.perform`,
-    /// which serializes access across all sessions that share the container.
+    /// The cache keeps a weak reference to its owner, the model container.
+    /// When a request comes with another container,
+    /// as after ``MLXDecisionModel/removeFromCache()`` and a reload,
+    /// the cache drops what it holds,
+    /// so keys and values never meet the weights of another load.
+    /// A lock guards every field,
+    /// because calls with different containers don't share a container's lock.
+    /// Like the session caches of AnyLanguageModel's `MLXLanguageModel`,
+    /// the cache registers under its model's cache key,
+    /// and removing the model from the cache clears it.
     final class NemotronDecisionStateCache: @unchecked Sendable {
-        var tokens: [Int] = []
-        var layers: [any KVCache]?
+        private struct Weak {
+            weak var cache: NemotronDecisionStateCache?
+        }
+
+        /// The live caches for each model cache key.
+        private static let registry = Locked<[String: [Weak]]>([:])
+
+        private let lock = NSLock()
+        private weak var owner: AnyObject?
+        private var tokenizer: (any MLXLMCommon.Tokenizer)?
+        private var tokens: [Int] = []
+        private var layers: [any KVCache]?
+        private var evaluations = 0
+
+        /// Creates a cache, registered under a model cache key if one is given.
+        init(modelKey: String? = nil) {
+            guard let modelKey else { return }
+            Self.registry.withLock { registry in
+                registry[modelKey, default: []].removeAll { $0.cache == nil }
+                registry[modelKey, default: []].append(Weak(cache: self))
+            }
+        }
+
+        /// The number of forward passes that filled the cache with a state.
+        var stateEvaluationCount: Int {
+            lock.withLock { evaluations }
+        }
+
+        /// Returns the owner's tokenizer, which the cache fetches once for each owner.
+        func tokenizer(for container: ModelContainer) async -> any MLXLMCommon.Tokenizer {
+            let cached = lock.withLock {
+                bind(to: container)
+                return tokenizer
+            }
+            if let tokenizer = cached {
+                return tokenizer
+            }
+            let tokenizer = await container.tokenizer
+            lock.withLock {
+                bind(to: container)
+                self.tokenizer = self.tokenizer ?? tokenizer
+            }
+            return tokenizer
+        }
+
+        /// Returns the keys and values of a state, if the owner filled them for the same tokens.
+        func layers(for tokens: [Int], owner: AnyObject) -> [any KVCache]? {
+            lock.withLock {
+                bind(to: owner)
+                return self.tokens == tokens ? layers : nil
+            }
+        }
+
+        /// Keeps the keys and values of a state that the owner evaluated.
+        func store(_ layers: [any KVCache], for tokens: [Int], owner: AnyObject) {
+            lock.withLock {
+                evaluations += 1
+                bind(to: owner)
+                self.tokens = tokens
+                self.layers = layers
+            }
+        }
+
+        /// Drops the tokenizer and the state.
+        func clear() {
+            lock.withLock {
+                owner = nil
+                tokenizer = nil
+                tokens = []
+                layers = nil
+            }
+        }
+
+        /// Clears the caches registered under a model cache key, or every cache if the key is `nil`.
+        static func clearAll(forModelKey modelKey: String?) {
+            let caches = registry.withLock { registry in
+                if let modelKey {
+                    return registry.removeValue(forKey: modelKey) ?? []
+                }
+                defer { registry.removeAll() }
+                return registry.values.flatMap { $0 }
+            }
+            caches.forEach { $0.cache?.clear() }
+        }
+
+        /// Binds the cache to an owner, and drops what it holds for any other owner.
+        ///
+        /// Calls with two owners at the same time can drop each other's state,
+        /// which costs an extra state evaluation but never mixes the two.
+        /// The lock must be held.
+        private func bind(to newOwner: AnyObject) {
+            guard owner !== newOwner else { return }
+            owner = newOwner
+            tokenizer = nil
+            tokens = []
+            layers = nil
+        }
     }
 
     /// Runs the reads of a Nemotron Decision request.
@@ -222,6 +356,7 @@ import Foundation
                     model: model,
                     resources: resources,
                     stateCache: stateCache,
+                    owner: container,
                     preparationDuration: preparationDuration,
                     languageModel: context.model
                 )
@@ -240,6 +375,7 @@ import Foundation
             guard try resources.configuration.layout(choosing: Self.layout(layout)) == .stateSeesNoQuestions else {
                 return
             }
+            _ = try resources.tokenTable(tokenizer: tokenizer)
             let tokens = try NemotronDecisionPrompt.stateTokens(
                 stateContent: NemotronDecisionPrompt.stateContent(state),
                 configuration: resources.configuration,
@@ -247,7 +383,7 @@ import Foundation
             )
             guard tokens.count < resources.maximumTokens else { return }
             try await container.perform { context in
-                _ = try fillState(tokens, stateCache: stateCache, model: context.model)
+                _ = try fillState(tokens, stateCache: stateCache, owner: container, model: context.model)
             }
         }
 
@@ -263,6 +399,7 @@ import Foundation
                 questions: request.questions,
                 configuration: resources.configuration,
                 encoder: resources.encoder(tokenizer: tokenizer),
+                tokenTable: resources.tokenTable(tokenizer: tokenizer),
                 maximumTokens: resources.maximumTokens
             )
         }
@@ -284,6 +421,7 @@ import Foundation
             model: MLXDecisionModel,
             resources: NemotronDecisionResources,
             stateCache: NemotronDecisionStateCache,
+            owner: AnyObject,
             preparationDuration: Duration,
             languageModel: any LanguageModel
         ) throws -> DecisionSession.Response {
@@ -295,7 +433,12 @@ import Foundation
             var stateDuration = Duration.zero
             if layout == .stateSeesNoQuestions {
                 let start = ContinuousClock.now
-                state = try fillState(prepared.stateTokens, stateCache: stateCache, model: languageModel)
+                state = try fillState(
+                    prepared.stateTokens,
+                    stateCache: stateCache,
+                    owner: owner,
+                    model: languageModel
+                )
                 stateDuration = start.duration(to: .now)
                 inputTokenCount += prepared.stateTokens.count
             }
@@ -354,21 +497,23 @@ import Foundation
         /// Returns the state's keys and values,
         /// from the session's state cache if it holds the same tokens,
         /// or from one forward pass in which the state attends only to itself.
+        ///
+        /// - Parameter owner: The object that owns the model's weights, such as its container.
+        ///   The cache reuses only the keys and values that the same owner filled.
         static func fillState(
             _ tokens: [Int],
             stateCache: NemotronDecisionStateCache,
+            owner: AnyObject,
             model: any LanguageModel
         ) throws -> [any KVCache] {
-            if stateCache.tokens == tokens, let layers = stateCache.layers {
+            if let layers = stateCache.layers(for: tokens, owner: owner) {
                 return layers
             }
-            stateCache.layers = nil
             try Task.checkCancellation()
             let cache = try emptyCache(for: model)
             _ = forward(tokens, cache: cache, model: model)
             eval(cache.flatMap(\.state))
-            stateCache.tokens = tokens
-            stateCache.layers = cache
+            stateCache.store(cache, for: tokens, owner: owner)
             return cache
         }
 

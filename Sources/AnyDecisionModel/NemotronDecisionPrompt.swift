@@ -93,65 +93,126 @@ enum NemotronDecisionPrompt {
 
         /// Reads and checks a `decision.json` file, as `DecisionConfig.validate()` does.
         ///
-        /// Missing fields take the defaults of `decision_utils.py`.
+        /// Missing fields, and missing entries of `temperature`, take the defaults of `decision_utils.py`.
+        /// A field or entry with a value of the wrong type throws,
+        /// as it does in `validate()`, instead of taking the default.
         ///
         /// - Throws: ``DecisionError/modelUnavailable(_:)`` if a setting is invalid.
         init(data: Data) throws {
-            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let settings: Settings
+            do {
+                settings = try JSONDecoder().decode(Settings.self, from: data)
+            } catch let error as DecisionError {
+                throw error
+            } catch {
                 throw DecisionError.modelUnavailable("decision.json is not a JSON object.")
             }
-            func integer(_ key: String, default value: Int) throws -> Int {
-                guard let raw = object[key], !(raw is NSNull) else { return value }
-                guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                    let integer = Int(exactly: number.doubleValue), integer >= 0
-                else {
-                    throw DecisionError.modelUnavailable("decision.json: \(key) must be a nonnegative integer.")
-                }
-                return integer
+            readoutTokenID = settings.readoutTokenID
+            stateEndTokenID = settings.stateEndTokenID
+            maximumQuestions = settings.maximumQuestions
+            maximumInputTokens = settings.maximumInputTokens
+            labels = settings.labels
+            temperature = settings.temperature
+            defaultLayoutName = settings.layout
+        }
+
+        /// The fields of `decision.json`, decoded and checked one by one.
+        private struct Settings: Decodable {
+            var readoutTokenID: Int
+            var stateEndTokenID: Int?
+            var maximumQuestions: Int
+            var maximumInputTokens: Int
+            var labels: [String: [String]]
+            var temperature: [String: Double]
+            var layout: String
+
+            private struct Key: CodingKey {
+                var stringValue: String
+                var intValue: Int? { nil }
+                init(_ string: String) { stringValue = string }
+                init?(stringValue: String) { self.stringValue = stringValue }
+                init?(intValue: Int) { nil }
             }
 
-            readoutTokenID = try integer("readout_token_id", default: 100)
-            if let raw = object["state_end_token_id"], !(raw is NSNull) {
-                let separator = try integer("state_end_token_id", default: 0)
-                guard separator != readoutTokenID else {
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: Key.self)
+                func value<T: Decodable>(_ type: T.Type, _ key: String, _ requirement: String) throws -> T? {
+                    guard container.contains(Key(key)) else { return nil }
+                    guard let value = try? container.decode(type, forKey: Key(key)) else {
+                        throw DecisionError.modelUnavailable("decision.json: \(key) must be \(requirement).")
+                    }
+                    return value
+                }
+                func integer(_ key: String, default defaultValue: Int, minimum: Int) throws -> Int {
+                    let requirement = minimum == 0 ? "a nonnegative integer" : "a positive integer"
+                    let integer = try value(Int.self, key, requirement) ?? defaultValue
+                    guard integer >= minimum else {
+                        throw DecisionError.modelUnavailable("decision.json: \(key) must be \(requirement).")
+                    }
+                    return integer
+                }
+
+                readoutTokenID = try integer("readout_token_id", default: 100, minimum: 0)
+                if container.contains(Key("state_end_token_id")),
+                    try !container.decodeNil(forKey: Key("state_end_token_id"))
+                {
+                    let separator = try integer("state_end_token_id", default: 0, minimum: 0)
+                    guard separator != readoutTokenID else {
+                        throw DecisionError.modelUnavailable(
+                            "decision.json: state_end_token_id must differ from readout_token_id."
+                        )
+                    }
+                    stateEndTokenID = separator
+                } else {
+                    stateEndTokenID = nil
+                }
+                maximumQuestions = try integer("max_questions", default: 512, minimum: 1)
+                maximumInputTokens = try integer("max_input_tokens", default: 131_072, minimum: 1)
+
+                let noulOptions = try value([String].self, "noul_options", "a list of strings") ?? ["false", "true"]
+                guard noulOptions == ["false", "true"] else {
+                    throw DecisionError.modelUnavailable("decision.json: noul_options must be [\"false\", \"true\"].")
+                }
+
+                let labels = try value([String: [String]].self, "labels", "an object of string lists") ?? [:]
+                var temperature: [String: Double] = [:]
+                let temperatures: KeyedDecodingContainer<Key>? =
+                    container.contains(Key("temperature"))
+                    ? try? container.nestedContainer(keyedBy: Key.self, forKey: Key("temperature")) : nil
+                if container.contains(Key("temperature")), temperatures == nil {
+                    throw DecisionError.modelUnavailable("decision.json: temperature must be an object.")
+                }
+                for kind in ["choice", "score", "noul"] {
+                    guard let codes = labels[kind], !codes.isEmpty, Set(codes).count == codes.count else {
+                        throw DecisionError.modelUnavailable(
+                            "decision.json: labels for \(kind) are missing or repeated."
+                        )
+                    }
+                    // Only a missing entry takes the default of 1.
+                    var value = 1.0
+                    if let temperatures, temperatures.contains(Key(kind)) {
+                        guard let decoded = try? temperatures.decode(Double.self, forKey: Key(kind)) else {
+                            throw DecisionError.modelUnavailable("decision.json: temperature.\(kind) must be a number.")
+                        }
+                        value = decoded
+                    }
+                    guard value.isFinite, value > 0 else {
+                        throw DecisionError.modelUnavailable("decision.json: temperatures must be finite and positive.")
+                    }
+                    temperature[kind] = value
+                }
+                self.labels = labels
+                self.temperature = temperature
+
+                layout =
+                    try value(String.self, "decision_attention_layout", "a string")
+                    ?? Layout.stateSeesOwnQuestion.rawValue
+                guard Layout(rawValue: layout) != nil || layout == "state_sees_all_questions" else {
                     throw DecisionError.modelUnavailable(
-                        "decision.json: state_end_token_id must differ from readout_token_id."
+                        "decision.json: unknown decision_attention_layout \"\(layout)\"."
                     )
                 }
-                stateEndTokenID = separator
-            } else {
-                stateEndTokenID = nil
             }
-            maximumQuestions = try integer("max_questions", default: 512)
-            maximumInputTokens = try integer("max_input_tokens", default: 131_072)
-            guard maximumQuestions > 0, maximumInputTokens > 0 else {
-                throw DecisionError.modelUnavailable("decision.json: the limits must be positive.")
-            }
-
-            let noulOptions = object["noul_options"] as? [String] ?? ["false", "true"]
-            guard noulOptions == ["false", "true"] else {
-                throw DecisionError.modelUnavailable("decision.json: noul_options must be [\"false\", \"true\"].")
-            }
-
-            let labels = object["labels"] as? [String: [String]] ?? [:]
-            let temperature = object["temperature"] as? [String: Double] ?? [:]
-            for kind in ["choice", "score", "noul"] {
-                guard let codes = labels[kind], !codes.isEmpty, Set(codes).count == codes.count else {
-                    throw DecisionError.modelUnavailable("decision.json: labels for \(kind) are missing or repeated.")
-                }
-                let value = temperature[kind] ?? 1
-                guard value.isFinite, value > 0 else {
-                    throw DecisionError.modelUnavailable("decision.json: temperatures must be finite and positive.")
-                }
-            }
-            self.labels = labels
-            self.temperature = temperature
-
-            let layout = object["decision_attention_layout"] as? String ?? Layout.stateSeesOwnQuestion.rawValue
-            guard Layout(rawValue: layout) != nil || layout == "state_sees_all_questions" else {
-                throw DecisionError.modelUnavailable("decision.json: unknown decision_attention_layout \"\(layout)\".")
-            }
-            defaultLayoutName = layout
         }
 
         /// The limits that the checkpoint places on a request.
@@ -204,9 +265,25 @@ enum NemotronDecisionPrompt {
     ///
     /// This is `json.dumps({"state": state}, ensure_ascii=False)[:-1]`.
     ///
-    /// - Throws: ``DecisionError/unsupportedState(_:)`` if the state has attachments.
+    /// - Throws: ``DecisionError/unsupportedState(_:)`` if the state has attachments,
+    ///   or if a JSON state has NaN or an infinity anywhere,
+    ///   which `decision_utils.py` rejects with `json.dumps(request, allow_nan=False)`.
     static func stateContent(_ state: DecisionState) throws -> String {
-        "{\"state\": \(PythonJSON.encode(try state.textOrJSONValue()))"
+        let value = try state.textOrJSONValue()
+        guard isFinite(value) else {
+            throw DecisionError.unsupportedState("The JSON state has NaN or an infinity, which the model doesn't read.")
+        }
+        return "{\"state\": \(PythonJSON.encode(value))"
+    }
+
+    /// Returns whether every number in a JSON value is finite.
+    private static func isFinite(_ value: JSONValue) -> Bool {
+        switch value {
+        case .number(let number): number.isFinite
+        case .array(let values): values.allSatisfy(isFinite)
+        case .object(let values): values.values.allSatisfy(isFinite)
+        case .null, .bool, .string: true
+        }
     }
 
     /// Renders a question's fields and finds its option codes.
@@ -339,18 +416,24 @@ enum NemotronDecisionPrompt {
                 return encode(chat)
             }
             // Splitting gives text, a marked token or `nil` for a lone marker, text, and so on.
+            // The pieces are cut at the matches' UTF-16 offsets,
+            // because a match can end inside a Character,
+            // such as a closing marker followed by a combining mark.
+            let text = chat as NSString
             var pieces: [(text: String, isMarked: Bool)?] = []
-            var start = chat.startIndex
-            for match in markedTokens.matches(in: chat, range: NSRange(chat.startIndex..., in: chat)) {
-                let range = Range(match.range, in: chat)!
-                pieces.append((String(chat[start ..< range.lowerBound]), false))
-                pieces.append(Range(match.range(at: 1), in: chat).map { (String(chat[$0]), true) })
-                start = range.upperBound
+            var start = 0
+            for match in markedTokens.matches(in: chat, range: NSRange(location: 0, length: text.length)) {
+                pieces.append(
+                    (text.substring(with: NSRange(location: start, length: match.range.location - start)), false)
+                )
+                let token = match.range(at: 1)
+                pieces.append(token.location == NSNotFound ? nil : (text.substring(with: token), true))
+                start = NSMaxRange(match.range)
             }
-            pieces.append((String(chat[start...]), false))
+            pieces.append((text.substring(from: start), false))
 
             let newline = encode("\n")
-            var ids = encode(pieces[0]!.text)
+            var ids = encode(pieces.first??.text ?? "")
             for piece in pieces.dropFirst() {
                 guard let piece, !piece.text.isEmpty else { continue }
                 let encode: (String) throws -> [Int] = piece.isMarked ? encodePlain : self.encode
@@ -384,6 +467,73 @@ enum NemotronDecisionPrompt {
         }
         let pattern = ordered.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
         return try? NSRegularExpression(pattern: pattern)
+    }
+
+    // MARK: - Token IDs
+
+    /// The token IDs that the checkpoint's `decision.json` names,
+    /// checked against the tokenizer and the model's vocabulary.
+    struct TokenTable: Hashable, Sendable {
+        /// The token ID of each option code, by question type, in code order.
+        let codes: [String: [Int]]
+
+        /// Checks the readout token, the state-end token, and every option code.
+        ///
+        /// The model passes token IDs to MLX as `Int32` and reads output rows by them,
+        /// so every ID must be in the vocabulary.
+        /// As `decision_utils.py` requires, the state-end token must be an added token.
+        /// As `label_token_ids` requires, each code must be one known token,
+        /// distinct from the other codes of its type.
+        ///
+        /// - Parameters:
+        ///   - configuration: The checkpoint's `decision.json`.
+        ///   - encode: Tokenizes text, with added tokens recognized and no special tokens added.
+        ///   - tokenID: Returns the ID of a token in the vocabulary, or `nil` if it is unknown.
+        ///   - addedTokenIDs: The IDs of the tokenizer's added tokens.
+        ///   - vocabularySize: The number of rows in the model's output projection.
+        /// - Throws: ``DecisionError/modelUnavailable(_:)`` if the tokenizer and `decision.json` don't match.
+        init(
+            configuration: Configuration,
+            encode: (String) -> [Int],
+            tokenID: (String) -> Int?,
+            addedTokenIDs: Set<Int>,
+            vocabularySize: Int
+        ) throws {
+            func check(_ id: Int, _ name: String) throws {
+                guard (0 ..< vocabularySize).contains(id), Int32(exactly: id) != nil else {
+                    throw DecisionError.modelUnavailable(
+                        "decision.json: \(name) \(id) is outside the model's vocabulary of \(vocabularySize) tokens."
+                    )
+                }
+            }
+            try check(configuration.readoutTokenID, "readout_token_id")
+            if let separator = configuration.stateEndTokenID {
+                try check(separator, "state_end_token_id")
+                guard addedTokenIDs.contains(separator) else {
+                    throw DecisionError.modelUnavailable(
+                        "decision.json: state_end_token_id \(separator) is not an added token of the tokenizer."
+                    )
+                }
+            }
+            var codes: [String: [Int]] = [:]
+            for (kind, labels) in configuration.labels {
+                let ids = try labels.map { code in
+                    let encoded = encode(code)
+                    guard encoded.count == 1, let id = encoded.first, tokenID(code) == id else {
+                        throw DecisionError.modelUnavailable(
+                            "decision.json: the \(kind) code \(code) is not one known token of the tokenizer."
+                        )
+                    }
+                    try check(id, "the \(kind) code \(code)")
+                    return id
+                }
+                guard Set(ids).count == ids.count else {
+                    throw DecisionError.modelUnavailable("decision.json: two \(kind) codes are the same token.")
+                }
+                codes[kind] = ids
+            }
+            self.codes = codes
+        }
     }
 
     // MARK: - Reads
@@ -439,6 +589,7 @@ enum NemotronDecisionPrompt {
     ///   - questions: The questions.
     ///   - configuration: The checkpoint's `decision.json`.
     ///   - encoder: The checkpoint's template and tokenizer.
+    ///   - tokenTable: The checked token IDs of the option codes.
     ///   - maximumTokens: The largest number of tokens in one read.
     /// - Throws: ``DecisionError/unsupportedQuestion(index:reason:)`` for a question that doesn't fit,
     ///   ``DecisionError/unsupportedState(_:)`` for a state that can't be written,
@@ -448,6 +599,7 @@ enum NemotronDecisionPrompt {
         questions: [Question],
         configuration: Configuration,
         encoder: Encoder,
+        tokenTable: TokenTable,
         maximumTokens: Int
     ) throws -> Prepared {
         let readout = configuration.readoutTokenID
@@ -488,16 +640,8 @@ enum NemotronDecisionPrompt {
                 )
             }
 
-            // As `label_token_ids`: each code must be one distinct token.
-            let codeIDs = question.codes.map { encoder.encode($0) }
-            let ids = codeIDs.compactMap { $0.count == 1 ? $0[0] : nil }
-            guard ids.count == codeIDs.count, Set(ids).count == ids.count else {
-                throw DecisionError.unsupportedQuestion(
-                    index: index,
-                    reason: "The option codes \(question.codes) are not distinct single tokens for this model."
-                )
-            }
-
+            // `render` checked that the question has no more options than codes.
+            let ids = Array((tokenTable.codes[question.kind] ?? []).prefix(question.codes.count))
             questionTokens.append(tokens)
             candidates.append(ids)
             rendered.append(question)
