@@ -492,10 +492,38 @@ extension DecisionSession {
         /// The number of output tokens. Decisions generate no text, so this is usually 0.
         public var outputTokenCount: Int
 
+        /// The number of input tokens for each modality,
+        /// keyed by the modality string that the backend sends,
+        /// such as `text`, `image`, or `audio`.
+        ///
+        /// Only ``GeminiDecisionModel`` reports these counts,
+        /// and Gemini counts the tokens of a PDF document as `image`.
+        /// The dictionary is empty for other backends,
+        /// for a response without the counts,
+        /// and for a response whose counts are malformed or negative.
+        public var inputTokenCountsByModality: [String: Int] = [:]
+
         /// Creates a usage record.
         public init(inputTokenCount: Int = 0, outputTokenCount: Int = 0) {
             self.inputTokenCount = inputTokenCount
             self.outputTokenCount = outputTokenCount
+        }
+
+        /// Creates a usage record with input token counts by modality.
+        ///
+        /// - Parameters:
+        ///   - inputTokenCount: The number of input tokens.
+        ///   - outputTokenCount: The number of output tokens.
+        ///   - inputTokenCountsByModality: The number of input tokens for each modality.
+        @_disfavoredOverload
+        public init(
+            inputTokenCount: Int = 0,
+            outputTokenCount: Int = 0,
+            inputTokenCountsByModality: [String: Int] = [:]
+        ) {
+            self.inputTokenCount = inputTokenCount
+            self.outputTokenCount = outputTokenCount
+            self.inputTokenCountsByModality = inputTokenCountsByModality
         }
     }
 
