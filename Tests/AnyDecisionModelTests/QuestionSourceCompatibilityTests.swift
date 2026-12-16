@@ -74,6 +74,56 @@ struct QuestionSourceCompatibilityTests {
         #expect(try await inferredChoice("D?", [ChoiceOption("x"), ChoiceOption("y")]).value == "x")
     }
 
+    /// A reference to the overload with `options:` or `id:` and no type annotation
+    /// resolves to the `[String]` version,
+    /// and an empty literal or a mix of literals and levels is not ambiguous.
+    @Test func scoreOverloadsWithOptionsAndIdentifiersResolve() async throws {
+        let session = DecisionSession(model: ThresholdDecisionModel(), state: "ticket")
+        let options = DecisionOptions(userID: "call")
+        let labels: [String] = ["low", "high"]
+
+        let scoreWithOptions = session.score(_:levels:options:)
+        let scoreWithID = Question.score(instructions:levels:id:)
+        #expect(try await scoreWithOptions("A?", labels, options).levels == ["low", "high"])
+        #expect(scoreWithID("B?", labels, "b").id == "b")
+
+        await #expect(throws: DecisionError.self) {
+            try await session.score("C?", levels: [], options: options)
+        }
+        #expect(Question.score(instructions: "D?", levels: [], id: "d").id == "d")
+
+        let described = try await session.score(
+            "E?",
+            levels: ["low", ScoreLevel("high", description: "Now.")],
+            options: options
+        )
+        #expect(described.levels[1].description == "Now.")
+        let question = Question.score(
+            instructions: "F?",
+            levels: ["low", ScoreLevel("high", description: "Now.")],
+            id: "f"
+        )
+        #expect(question.id == "f")
+    }
+
+    /// A bare reference to a factory name selects the case constructor,
+    /// so code that keeps a reference to a version 0.11 factory
+    /// uses its full name or a function type.
+    @Test func versionZeroElevenFactoriesNeedAFullNameOrAType() {
+        let byName = Question.binary(instructions:criteria:)
+        let byType: (String, BinaryCriteria?) -> Question = Question.binary
+        let choiceByType: (String, [ChoiceOption]) -> Question = Question.choice
+        let scoreByType: (String, [String]) -> Question = Question.score
+        let fromPayload = Question.binary
+        let makeAnswer: (Double) -> Answer = { .binary(Binary(probability: $0)) }
+
+        #expect(byName("A?", nil) == byType("A?", nil))
+        #expect(fromPayload(BinaryQuestion(instructions: "A?")) == byType("A?", nil))
+        #expect(choiceByType("B?", [ChoiceOption("x"), ChoiceOption("y")]).kind == .choice)
+        #expect(scoreByType("C?", ["low", "high"]).kind == .score)
+        #expect(makeAnswer(0.25) == .binary(Binary(probability: 0.25)))
+    }
+
     @Test func newSignaturesWorkAsFunctionValues() async throws {
         let session = DecisionSession(model: ThresholdDecisionModel(), state: "ticket")
 

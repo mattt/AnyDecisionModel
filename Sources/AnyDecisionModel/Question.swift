@@ -106,16 +106,28 @@ public enum Question: Hashable, Sendable {
     ///   - instructions: The question.
     ///   - levels: The levels, from lowest to highest.
     ///   - id: An identifier for the question, unique in its batch, or `nil`.
+    //
+    // The levels are generic, not `[ScoreLevel]`,
+    // so that an empty array literal and a reference without a type annotation
+    // select the `[String]` overload, as in version 0.11.
     @_disfavoredOverload
-    public static func score(instructions: String, levels: [ScoreLevel], id: String? = nil) -> Question {
-        .score(ScoreQuestion(instructions: instructions, levels: levels, id: id))
+    public static func score(
+        instructions: String,
+        levels: some Collection<ScoreLevel>,
+        id: String? = nil
+    ) -> Question {
+        .score(ScoreQuestion(instructions: instructions, levels: Array(levels), id: id))
     }
 
     /// The identifier that the caller gave the question, or `nil`.
     ///
-    /// The session rejects a batch in which two questions have the same identifier.
-    /// Backends key questions by position on the wire,
-    /// so the identifier never reaches the model.
+    /// A question without an identifier has its position in the batch,
+    /// as a decimal string such as `"0"`, as its identifier.
+    /// The session rejects a batch in which two questions have the same identifier,
+    /// so an explicit identifier must not equal the position of a question without one.
+    /// The built-in HTTP backends key questions by position on the wire,
+    /// and the built-in local backends leave identifiers out of their prompts.
+    /// A custom executor receives each question with its identifier.
     public var id: String? {
         switch self {
         case .binary(let question): question.id

@@ -67,7 +67,9 @@ public final class DecisionSession: Sendable {
     ///   ``DecisionError/invalidQuestion(index:reason:)``,
     ///   or ``DecisionError/unsupportedQuestion(index:reason:)``
     ///   for the first problem found.
-    ///   A question whose identifier an earlier question has is invalid.
+    ///   A question without an identifier has its position, as a decimal string,
+    ///   as its identifier,
+    ///   and a question whose identifier an earlier question has is invalid.
     private func validate(_ questions: [Question]) throws {
         var identifiers = Set<String>()
         try model.capabilities.validate(
@@ -76,7 +78,8 @@ public final class DecisionSession: Sendable {
             modelDescription: String(describing: type(of: model))
         ) { question, index in
             try question.validate(index: index)
-            if let id = question.id, !identifiers.insert(id).inserted {
+            let id = question.id ?? String(index)
+            if !identifiers.insert(id).inserted {
                 throw DecisionError.invalidQuestion(
                     index: index,
                     reason: "The identifier \"\(id)\" occurs more than once."
@@ -414,13 +417,18 @@ public final class DecisionSession: Sendable {
     ///   - levels: The levels, from lowest to highest.
     ///   - options: The options for this request.
     ///     They replace the session's ``options``; the two are not merged.
+    //
+    // The levels are generic, not `[ScoreLevel]`,
+    // so that an empty array literal and a reference without a type annotation
+    // select the `[String]` overload, as in version 0.11.
     @_disfavoredOverload
     public func score(
         _ instructions: String,
-        levels: [ScoreLevel],
+        levels: some Collection<ScoreLevel>,
         options: DecisionOptions
     ) async throws -> Score {
-        let answer = try await decide(.score(instructions: instructions, levels: levels), options: options)
+        let question = Question.score(ScoreQuestion(instructions: instructions, levels: Array(levels)))
+        let answer = try await decide(question, options: options)
         guard case .score(let score) = answer else {
             throw DecisionError.invalidResponse("Expected a score answer.")
         }

@@ -147,6 +147,23 @@ struct DecisionSessionTests {
         #expect(response.answers.count == 2)
     }
 
+    /// A question without an identifier has its position as its identifier,
+    /// so an explicit identifier that equals another question's position conflicts with it.
+    @Test(arguments: [
+        ([nil, "0"] as [String?], "0"),
+        (["1", nil] as [String?], "1"),
+    ])
+    func rejectsIdentifiersThatEqualAPosition(ids: [String?], conflict: String) async throws {
+        let session = DecisionSession(model: model, state: "ticket")
+        let questions = ids.map { Question.binary(instructions: "Urgent?", id: $0) }
+        await expectDecisionError(
+            DecisionError.invalidQuestion(index: 1, reason: "The identifier \"\(conflict)\" occurs more than once.")
+        ) {
+            try await session.decide(questions)
+        }
+        #expect(model.calls.withLock { $0.isEmpty })
+    }
+
     @Test func scoreWithDescribedLevels() async throws {
         let session = DecisionSession(model: model, state: "ticket")
         let levels: [ScoreLevel] = ["Calm", ScoreLevel("Angry", description: "Threatens to leave.")]
