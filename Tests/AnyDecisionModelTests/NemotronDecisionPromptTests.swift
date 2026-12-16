@@ -568,6 +568,63 @@ struct NemotronDecisionPromptTests {
         )
     }
 
+    @Test(arguments: [2_147_483_648, 1 << 20])
+    func inputTokensOutsideTheVocabularyAreRejected(id: Int) throws {
+        let configuration = try configuration(replacing: "decision_attention_layout", with: "state_sees_no_questions")
+        let table = try fakeTokenTable(configuration)
+        // The tokenizer writes "~" as a token ID that isn't a row of the model, or isn't an Int32.
+        let encoder = fakeEncoder(encode: { text in fakeEncode(text).map { $0 == 1126 ? id : $0 } })
+        func isRejected(_ body: () throws -> Void) -> Bool {
+            do {
+                try body()
+                return false
+            } catch {
+                return (error as? DecisionError)?.kind == .modelUnavailable
+            }
+        }
+        let question = Question.binary(instructions: "Is it?")
+        for (state, questions) in [
+            (DecisionState.text("a ~ b"), [question]), (.text("a b"), [.binary(instructions: "Is ~ it?")]),
+        ] {
+            #expect(
+                isRejected {
+                    _ = try NemotronDecisionPrompt.prepare(
+                        state: state,
+                        questions: questions,
+                        configuration: configuration,
+                        encoder: encoder,
+                        tokenTable: table,
+                        maximumTokens: 1000
+                    )
+                }
+            )
+        }
+        // Prewarming reads only the state, and checks it too.
+        #expect(
+            isRejected {
+                _ = try NemotronDecisionPrompt.stateTokens(
+                    stateContent: NemotronDecisionPrompt.stateContent(.text("a ~ b")),
+                    configuration: configuration,
+                    encoder: encoder,
+                    tokenTable: table
+                )
+            }
+        )
+        // Without the token, the same request is prepared.
+        #expect(
+            !isRejected {
+                _ = try NemotronDecisionPrompt.prepare(
+                    state: .text("a b"),
+                    questions: [question],
+                    configuration: configuration,
+                    encoder: encoder,
+                    tokenTable: table,
+                    maximumTokens: 1000
+                )
+            }
+        )
+    }
+
     @Test func tokenTableRejectsASeparatorThatIsNotAnAddedToken() throws {
         // 1050 is the plain-text token "2", not an added token.
         #expect(tokenTableIsRejected(try configuration(replacing: "state_end_token_id", with: 1050)))

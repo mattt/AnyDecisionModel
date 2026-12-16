@@ -477,6 +477,9 @@ enum NemotronDecisionPrompt {
         /// The token ID of each option code, by question type, in code order.
         let codes: [String: [Int]]
 
+        /// The number of rows in the model's output projection.
+        let vocabularySize: Int
+
         /// Checks the readout token, the state-end token, and every option code.
         ///
         /// The model passes token IDs to MLX as `Int32` and reads output rows by them,
@@ -504,7 +507,7 @@ enum NemotronDecisionPrompt {
             vocabularySize: Int
         ) throws {
             func check(_ id: Int, _ name: String) throws {
-                guard (0 ..< vocabularySize).contains(id), Int32(exactly: id) != nil else {
+                guard Self.isInVocabulary(id, vocabularySize: vocabularySize) else {
                     throw DecisionError.modelUnavailable(
                         "decision.json: \(name) \(id) is outside the model's vocabulary of \(vocabularySize) tokens."
                     )
@@ -537,6 +540,28 @@ enum NemotronDecisionPrompt {
                 codes[kind] = ids
             }
             self.codes = codes
+            self.vocabularySize = vocabularySize
+        }
+
+        /// Checks that every token of a rendered state or question is in the model's vocabulary.
+        ///
+        /// - Parameters:
+        ///   - tokens: The token IDs from the tokenizer.
+        ///   - part: The name of the rendered text, for the error.
+        /// - Throws: ``DecisionError/modelUnavailable(_:)`` for a token ID outside the vocabulary.
+        func checkInput(_ tokens: [Int], part: String) throws {
+            if let id = tokens.first(where: { !Self.isInVocabulary($0, vocabularySize: vocabularySize) }) {
+                throw DecisionError.modelUnavailable(
+                    "The rendered \(part) has the token ID \(id), "
+                        + "outside the model's vocabulary of \(vocabularySize) tokens."
+                )
+            }
+        }
+
+        /// Returns whether an ID is a row of the output projection and an exact `Int32`,
+        /// the type of the token IDs that the model reads.
+        private static func isInVocabulary(_ id: Int, vocabularySize: Int) -> Bool {
+            (0 ..< vocabularySize).contains(id) && Int32(exactly: id) != nil
         }
     }
 
@@ -564,9 +589,15 @@ enum NemotronDecisionPrompt {
     ///   - stateContent: The state's content, from ``stateContent(_:)``.
     ///   - configuration: The checkpoint's `decision.json`.
     ///   - encoder: The checkpoint's template and tokenizer.
+    ///   - tokenTable: The checked token IDs, with the size of the model's vocabulary.
     /// - Returns: The state's tokens, ending with the state-end token,
     ///   or no tokens if the checkpoint has no state-end token.
-    static func stateTokens(stateContent: String, configuration: Configuration, encoder: Encoder) throws -> [Int] {
+    static func stateTokens(
+        stateContent: String,
+        configuration: Configuration,
+        encoder: Encoder,
+        tokenTable: TokenTable
+    ) throws -> [Int] {
         guard let separator = configuration.stateEndTokenID else { return [] }
         var tokens: [Int]
         do {
@@ -577,6 +608,7 @@ enum NemotronDecisionPrompt {
         guard !tokens.contains(separator), !tokens.contains(configuration.readoutTokenID) else {
             throw DecisionError.modelUnavailable("The rendered state contains a reserved token.")
         }
+        try tokenTable.checkInput(tokens, part: "state")
         tokens.append(separator)
         return tokens
     }
@@ -601,7 +633,7 @@ enum NemotronDecisionPrompt {
     ///   - questions: The questions.
     ///   - configuration: The checkpoint's `decision.json`.
     ///   - encoder: The checkpoint's template and tokenizer.
-    ///   - tokenTable: The checked token IDs of the option codes.
+    ///   - tokenTable: The checked token IDs of the option codes, with the size of the model's vocabulary.
     ///   - maximumTokens: The largest number of tokens in one read.
     /// - Throws: ``DecisionError/unsupportedQuestion(index:reason:)`` for a question that doesn't fit,
     ///   ``DecisionError/unsupportedState(_:)`` for a state that can't be written,
@@ -616,7 +648,12 @@ enum NemotronDecisionPrompt {
     ) throws -> Prepared {
         let readout = configuration.readoutTokenID
         let stateContent = try stateContent(state)
-        let stateTokens = try stateTokens(stateContent: stateContent, configuration: configuration, encoder: encoder)
+        let stateTokens = try stateTokens(
+            stateContent: stateContent,
+            configuration: configuration,
+            encoder: encoder,
+            tokenTable: tokenTable
+        )
 
         var questionTokens: [[Int]] = []
         var candidates: [[Int]] = []
@@ -643,6 +680,7 @@ enum NemotronDecisionPrompt {
                     "The decision template must end each question with one readout token."
                 )
             }
+            try tokenTable.checkInput(tokens, part: "question")
             let length = stateTokens.count + tokens.count
             guard length <= maximumTokens else {
                 throw DecisionError.unsupportedQuestion(

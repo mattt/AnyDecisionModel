@@ -376,11 +376,11 @@ import Foundation
             guard try resources.configuration.layout(choosing: Self.layout(layout)) == .stateSeesNoQuestions else {
                 return
             }
-            _ = try resources.tokenTable(tokenizer: tokenizer)
             let tokens = try NemotronDecisionPrompt.stateTokens(
                 stateContent: NemotronDecisionPrompt.stateContent(state),
                 configuration: resources.configuration,
-                encoder: resources.encoder(tokenizer: tokenizer)
+                encoder: resources.encoder(tokenizer: tokenizer),
+                tokenTable: resources.tokenTable(tokenizer: tokenizer)
             )
             guard tokens.count < resources.maximumTokens else { return }
             try await container.perform { context in
@@ -454,18 +454,18 @@ import Foundation
                 switch layout {
                 case .stateSeesOwnQuestion:
                     let tokens = prepared.stateTokens + prepared.questionTokens[index]
-                    hidden = forward(tokens, cache: try emptyCache(for: languageModel), model: languageModel)
+                    hidden = try forward(tokens, cache: try emptyCache(for: languageModel), model: languageModel)
                     cachedTokenCount = 0
                     evaluatedTokenCount = tokens.count
                 case .stateSeesNoQuestions:
                     let tokens = prepared.questionTokens[index]
-                    hidden = forward(tokens, cache: state.map { $0.copy() }, model: languageModel)
+                    hidden = try forward(tokens, cache: state.map { $0.copy() }, model: languageModel)
                     cachedTokenCount = prepared.stateTokens.count
                     evaluatedTokenCount = tokens.count
                 }
                 inputTokenCount += evaluatedTokenCount
 
-                let rows = resources.outputEmbedding.rows(MLXArray(prepared.candidates[index].map { Int32($0) }))
+                let rows = resources.outputEmbedding.rows(try tokenArray(prepared.candidates[index]))
                 let logits = matmul(rows, hidden[-1]).asType(.float32).asArray(Float.self)
                 answers.append(
                     NemotronDecisionPrompt.answer(
@@ -512,7 +512,7 @@ import Foundation
             }
             try Task.checkCancellation()
             let cache = try emptyCache(for: model)
-            _ = forward(tokens, cache: cache, model: model)
+            _ = try forward(tokens, cache: cache, model: model)
             eval(cache.flatMap(\.state))
             stateCache.store(cache, for: tokens, owner: owner)
             return cache
@@ -528,9 +528,23 @@ import Foundation
         ///
         /// The tokens run in one forward pass,
         /// because a token attends to the tokens after it.
-        static func forward(_ tokens: [Int], cache: [any KVCache], model: any LanguageModel) -> MLXArray {
-            let input = MLXArray(tokens.map { Int32($0) })[.newAxis]
-            return model(input, cache: cache)[0]
+        static func forward(_ tokens: [Int], cache: [any KVCache], model: any LanguageModel) throws -> MLXArray {
+            model(try tokenArray(tokens)[.newAxis], cache: cache)[0]
+        }
+
+        /// Returns token IDs as an `Int32` array.
+        ///
+        /// ``NemotronDecisionPrompt/TokenTable`` checks every ID before a read,
+        /// so this check fails only if a caller skips it.
+        static func tokenArray(_ tokens: [Int]) throws -> MLXArray {
+            MLXArray(
+                try tokens.map { id in
+                    guard let id = Int32(exactly: id) else {
+                        throw DecisionError.modelUnavailable("The token ID \(id) is not a 32-bit integer.")
+                    }
+                    return id
+                }
+            )
         }
     }
 #endif

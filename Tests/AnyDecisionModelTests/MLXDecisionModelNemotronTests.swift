@@ -136,7 +136,7 @@ import Testing
         @Test func accuracyReadsAttendInBothDirections() throws {
             let model = try tinyModel()
             let input = tokens(40, seed: 1)
-            let read = NemotronDecisionReader.forward(
+            let read = try NemotronDecisionReader.forward(
                 input,
                 cache: try NemotronDecisionReader.emptyCache(for: model),
                 model: model
@@ -174,7 +174,7 @@ import Testing
 
             let stateCache = NemotronDecisionStateCache()
             let layers = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: model, model: model)
-            let read = NemotronDecisionReader.forward(question, cache: layers.map { $0.copy() }, model: model)
+            let read = try NemotronDecisionReader.forward(question, cache: layers.map { $0.copy() }, model: model)
             #expect(largestDifference(read, packed[state.count...]) < float32Tolerance)
         }
 
@@ -186,8 +186,8 @@ import Testing
 
             let stateCache = NemotronDecisionStateCache()
             let layers = try NemotronDecisionReader.fillState(state, stateCache: stateCache, owner: model, model: model)
-            _ = NemotronDecisionReader.forward(first, cache: layers.map { $0.copy() }, model: model)
-            let after = NemotronDecisionReader.forward(second, cache: layers.map { $0.copy() }, model: model)
+            _ = try NemotronDecisionReader.forward(first, cache: layers.map { $0.copy() }, model: model)
+            let after = try NemotronDecisionReader.forward(second, cache: layers.map { $0.copy() }, model: model)
             #expect(layers.allSatisfy { $0.offset == state.count })
 
             // The cache is reused for the same tokens.
@@ -200,8 +200,15 @@ import Testing
                 owner: model,
                 model: model
             )
-            let alone = NemotronDecisionReader.forward(second, cache: fresh.map { $0.copy() }, model: model)
+            let alone = try NemotronDecisionReader.forward(second, cache: fresh.map { $0.copy() }, model: model)
             #expect(largestDifference(after, alone) < float32Tolerance)
+        }
+
+        @Test func tokenIDsOutsideInt32AreRejected() throws {
+            #expect(try NemotronDecisionReader.tokenArray([0, 5]).asArray(Int32.self) == [0, 5])
+            #expect(throws: DecisionError.self) {
+                try NemotronDecisionReader.tokenArray([0, 2_147_483_648])
+            }
         }
 
         @Test func theStateIsReusedOnlyByTheOwnerThatFilledIt() throws {
