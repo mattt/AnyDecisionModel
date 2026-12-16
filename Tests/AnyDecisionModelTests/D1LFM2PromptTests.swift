@@ -273,25 +273,6 @@ struct D1LFM2PromptTests {
         )
     }
 
-    @Test func stringsEscapeLikePython() {
-        #expect(D1LFM2Prompt.pythonString("Zoë \"quoted\" \\ /") == #""Zoë \"quoted\" \\ /""#)
-        #expect(
-            D1LFM2Prompt.pythonString("\n\r\t\u{08}\u{0C}\u{01}\u{1F}\u{7F}") == #""\n\r\t\b\f\u0001\u001f\#u{7F}""#
-        )
-        #expect(D1LFM2Prompt.pythonString("\u{2028}😀") == "\"\u{2028}😀\"")
-    }
-
-    @Test(arguments: [
-        (27.0, "27"), (-3.0, "-3"), (0.0, "0"), (-0.0, "0"), (89.5, "89.5"), (-0.25, "-0.25"),
-        (0.1, "0.1"), (0.0001, "0.0001"), (0.00001, "1e-05"), (1.5e-7, "1.5e-07"),
-        (123456789.125, "123456789.125"), (1e16, "1e+16"), (1.5e300, "1.5e+300"),
-        (9007199254740992.0, "9007199254740992.0"), (4503599627370495.5, "4503599627370495.5"),
-        (Double.nan, "NaN"), (Double.infinity, "Infinity"), (-Double.infinity, "-Infinity"),
-    ])
-    func numbersMatchPython(value: Double, expected: String) {
-        #expect(D1LFM2Prompt.pythonNumber(value) == expected)
-    }
-
     @Test func detectsD1Configurations() {
         func configuration(_ object: [String: Any]) -> Data {
             try! JSONSerialization.data(withJSONObject: object)

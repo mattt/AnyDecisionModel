@@ -118,13 +118,13 @@ enum D1LFM2Prompt {
     /// with two differences that come from `JSONValue`.
     /// `JSONValue` objects have no key order, so object keys are sorted by code point.
     /// `JSONValue` keeps every number as a `Double`,
-    /// so ``pythonNumber(_:)`` writes whole numbers below 2^53 as integers,
+    /// so ``PythonJSON/number(_:)`` writes whole numbers below 2^53 as integers,
     /// where Python keeps a `float` such as `27.0` or `-0.0` as it is.
     static func stateBlock(_ value: JSONValue) -> String {
         if case .string(let text) = value {
             return "\(text)\n\n"
         }
-        return pythonJSON(value) + "\n\n"
+        return PythonJSON.encode(value, indent: 2) + "\n\n"
     }
 
     // MARK: - Questions
@@ -310,123 +310,5 @@ enum D1LFM2Prompt {
             let end = scalars.lastIndex(where: { !isSpace($0) })
         else { return "" }
         return String(scalars[start ... end])
-    }
-
-    // MARK: - JSON
-
-    /// Encodes a JSON value as Python's `json.dumps(value, ensure_ascii=False, indent=2)` does,
-    /// with object keys sorted by code point and numbers written by ``pythonNumber(_:)``.
-    static func pythonJSON(_ value: JSONValue, level: Int = 0) -> String {
-        let indent = String(repeating: "  ", count: level + 1)
-        let closingIndent = String(repeating: "  ", count: level)
-        switch value {
-        case .null:
-            return "null"
-        case .bool(let value):
-            return value ? "true" : "false"
-        case .number(let value):
-            return pythonNumber(value)
-        case .string(let value):
-            return pythonString(value)
-        case .array(let elements):
-            guard !elements.isEmpty else { return "[]" }
-            let items = elements.map { indent + pythonJSON($0, level: level + 1) }
-            return "[\n" + items.joined(separator: ",\n") + "\n\(closingIndent)]"
-        case .object(let members):
-            guard !members.isEmpty else { return "{}" }
-            let keys = members.keys.sorted { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }
-            let items = keys.map { key in
-                "\(indent)\(pythonString(key)): \(pythonJSON(members[key]!, level: level + 1))"
-            }
-            return "{\n" + items.joined(separator: ",\n") + "\n\(closingIndent)}"
-        }
-    }
-
-    /// Encodes a string as a JSON string literal,
-    /// escaping only what Python's JSON encoder escapes with `ensure_ascii=False`.
-    static func pythonString(_ string: String) -> String {
-        var result = "\""
-        for scalar in string.unicodeScalars {
-            switch scalar {
-            case "\"": result += "\\\""
-            case "\\": result += "\\\\"
-            case "\n": result += "\\n"
-            case "\r": result += "\\r"
-            case "\t": result += "\\t"
-            case "\u{08}": result += "\\b"
-            case "\u{0C}": result += "\\f"
-            case _ where scalar.value < 0x20:
-                let hex = String(scalar.value, radix: 16)
-                result += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
-            default:
-                result.unicodeScalars.append(scalar)
-            }
-        }
-        return result + "\""
-    }
-
-    /// Encodes a number as Python writes it in JSON, as far as a `Double` allows.
-    ///
-    /// `JSONValue` keeps every number as a `Double`,
-    /// so it can't tell a Python `int` from a `float` with the same value.
-    /// A whole number below 2^53 in magnitude is written as an `int`:
-    /// `27.0` as `27` and `-0.0` as `0`, where Python writes `27.0` and `-0.0` for a `float`.
-    /// Any other number is written as Python's `repr` of a `float`, such as `89.5` or `1e-05`,
-    /// so the integer 2^53 is written as `9007199254740992.0`.
-    static func pythonNumber(_ value: Double) -> String {
-        if value.isNaN { return "NaN" }
-        if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
-        if value == value.rounded(), abs(value) < 0x1p53 {
-            return String(Int64(value))
-        }
-
-        // Swift and Python both print the shortest digits that round-trip.
-        // Read those digits and the decimal exponent from Swift's text,
-        // then lay them out as Python's `repr` does.
-        let text = String(abs(value))
-        let (mantissa, exponent): (Substring, Int) =
-            if let e = text.firstIndex(where: { $0 == "e" || $0 == "E" }) {
-                (text[..<e], Int(text[text.index(after: e)...])!)
-            } else {
-                (text[...], 0)
-            }
-        let point = mantissa.firstIndex(of: ".") ?? mantissa.endIndex
-        let integerDigits = mantissa[..<point]
-        let fractionDigits = point == mantissa.endIndex ? "" : mantissa[mantissa.index(after: point)...]
-        var digits = String(integerDigits + fractionDigits)
-        // The position of the decimal point, counted from the start of `digits`.
-        var decimalPoint = integerDigits.count + exponent
-        while digits.count > 1, digits.first == "0" {
-            digits.removeFirst()
-            decimalPoint -= 1
-        }
-        while digits.count > 1, digits.last == "0" {
-            digits.removeLast()
-        }
-
-        // Each layout is interpolated from typed parts,
-        // because Swift 6.2 is slow to type-check long chains of `+`.
-        let sign: String = value < 0 ? "-" : ""
-        if -4 < decimalPoint, decimalPoint <= 16 {
-            if decimalPoint <= 0 {
-                let zeros = String(repeating: "0", count: -decimalPoint)
-                return "\(sign)0.\(zeros)\(digits)"
-            }
-            if decimalPoint >= digits.count {
-                let zeros = String(repeating: "0", count: decimalPoint - digits.count)
-                return "\(sign)\(digits)\(zeros).0"
-            }
-            let split = digits.index(digits.startIndex, offsetBy: decimalPoint)
-            let integerPart = String(digits[..<split])
-            let fractionPart = String(digits[split...])
-            return "\(sign)\(integerPart).\(fractionPart)"
-        }
-        let leadingDigit = String(digits.first!)
-        let fraction = String(digits.dropFirst())
-        let fractionText: String = fraction.isEmpty ? "" : ".\(fraction)"
-        let power = decimalPoint - 1
-        let powerSign: String = power < 0 ? "-" : "+"
-        let powerText: String = abs(power) < 10 ? "0\(abs(power))" : String(abs(power))
-        return "\(sign)\(leadingDigit)\(fractionText)e\(powerSign)\(powerText)"
     }
 }
