@@ -59,10 +59,13 @@ and is the only backend that reads images, audio, video, and documents.
 **Next-token scoring** runs a small language model on the device
 and reads each decision from the next-token probabilities of the allowed answers.
 [MLX](#mlx) does this on Apple silicon,
-also with Liquid AI's [d1](#liquid-ai-d1) decision model
-and NVIDIA's [Nemotron 3.5 Decision](#nvidia-nemotron-35-decision-on-mlx),
+also with Liquid AI's [d1](#liquid-ai-d1) decision model,
 [Core AI](#core-ai) with a Core AI model on macOS 27 and iOS 27,
 and [llama.cpp](#llamacpp) with a GGUF model.
+
+**Readout scoring** reads each decision at a trained readout token in the input.
+MLX does this with NVIDIA's [Nemotron 3.5 Decision](#nvidia-nemotron-35-decision-on-mlx),
+which reads the state and the question with attention in both directions.
 
 **Decision heads** are trained output layers that a model carries for decisions.
 [MLX decision heads](#mlx-decision-heads) run such a model,
@@ -478,11 +481,21 @@ as vLLM and SGLang do.
 Any other format throws `DecisionError.unsupportedOption` for this model,
 and `.nemotronDecision` throws it for any other model.
 The format follows `decision_utils.py` in the BF16 repository:
-the template in `decision_template.jinja`,
+the prompt template in `decision_template.jinja`, not the chat template,
 the option codes, temperatures, and limits in `decision.json`,
 and the logits of the option codes at the readout token, followed by a softmax.
+This is readout scoring, not next-token scoring:
+the readout token is part of the input,
+and the option codes are the whole answer space,
+so each answer's `allowedAnswerMass` diagnostic is 1.
 The text of a control token in the state or a question, such as `<|im_end|>`,
 is encoded as ordinary text, as Transformers does with `sanitize_control_tokens`.
+For that encoding, the model builds a second tokenizer without added tokens
+from `tokenizer.json` and `tokenizer_config.json`.
+Before its first read, the model checks that every option code is one known token,
+that the state-end token is an added token,
+and that these tokens and the readout token are in the model's vocabulary;
+a mismatch between the tokenizer and `decision.json` throws `DecisionError.modelUnavailable`.
 
 `layout:` selects the checkpoint's mode:
 
@@ -492,8 +505,19 @@ is encoded as ordinary text, as Transformers does with `sanitize_control_tokens`
 - `.stateSeesNoQuestions` is throughput mode.
   The state runs once, attending only to itself,
   and each question then runs on a copy of the state's keys and values.
-  A session keeps the state's keys and values for its next request with the same state.
+  A session keeps the state's keys and values for its next request with the same state,
+  and drops them when the model is removed from the cache and loads again.
+  Each answer's `duration` diagnostic includes a share of the state's forward pass.
 - `nil`, the default, uses the layout in `decision.json`, which is accuracy mode.
+
+In throughput mode, `decision_utils.py` packs the state and all the questions into one read,
+and rejects a request whose read has more than 131,072 tokens
+or more than 1,024 option codes in total (`max_candidates_per_read`).
+This model reads each question in its own forward pass after the state,
+so it checks the tokens of the state and each question alone,
+and `max_candidates_per_read` doesn't apply.
+It can answer a request that `decision_utils.py` rejects,
+such as five questions with 256 options each.
 
 With `.nemotronDecision`, the model's `capabilities` have no fixed limits,
 and a request over the checkpoint's limits,
@@ -519,7 +543,9 @@ which accounts for some of the difference.
 The Nemotron support has these limits:
 
 - The model reads text and JSON states only.
-  A state with attachments throws `DecisionError.unsupportedState`.
+  A state with attachments throws `DecisionError.unsupportedState`,
+  and so does a JSON state with NaN or an infinity,
+  which `decision_utils.py` also rejects.
 - The checkpoint's third layout, `state_sees_all_questions`, isn't supported.
   A checkpoint whose `decision.json` selects it needs an explicit `layout:`.
 - A JSON state is written with sorted keys,
@@ -905,6 +931,12 @@ because the limits and the mode depend on the server:
   so pass `maximumQuestions: 64`, `maximumChoiceOptions: 26`, and `maximumScoreLevels: 26`.
   It rejects `read_kwargs`, so it has accuracy mode only.
   It also rejects a JSON state that is a number, a Boolean, or `null`.
+  Its decision models don't include this architecture,
+  so it loads the model only from the checkpoint's own Python files,
+  which needs `transformers serve --trust-remote-code`.
+  That option runs the repository's Python code on the server,
+  so review `modeling_nemotron_decision.py` and `decision_utils.py` at a pinned revision
+  before you turn it on.
 - Each server also limits the tokens in one read,
   such as vLLM's `--max-model-len`.
   The model can't check this limit before it sends a request.

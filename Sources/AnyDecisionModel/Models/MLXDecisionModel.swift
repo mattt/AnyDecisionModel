@@ -34,9 +34,11 @@ import Foundation
     /// ```
     ///
     /// The model also runs Liquid AI's d1 decision models on LFM2-VL,
-    /// such as `LiquidAI/d1-3B-MLX-8bit`,
-    /// and NVIDIA's Nemotron Decision models, such as Nemotron 3.5 Decision 8B,
-    /// with their own prompts and readouts.
+    /// such as `LiquidAI/d1-3B-MLX-8bit`, with their own prompt and next-token readout.
+    /// It also runs NVIDIA's Nemotron Decision models, such as Nemotron 3.5 Decision 8B,
+    /// which don't read next-token probabilities:
+    /// the model reads the state and each question with attention in both directions,
+    /// and reads each answer from the logits of the option codes at a readout token.
     /// See ``PromptFormat``.
     public struct MLXDecisionModel: DecisionModel {
         /// How the model writes prompts and reads answers.
@@ -88,11 +90,21 @@ import Foundation
             /// with attention in both directions,
             /// and reads each answer from the logits of the option codes
             /// at the question's readout token.
+            /// This is readout scoring, not next-token scoring:
+            /// the readout token is part of the input,
+            /// and the option codes are the question's whole answer space,
+            /// so each answer's ``DecisionSession/Diagnostics/allowedAnswerMass`` is 1.
             /// The option codes, the temperatures, and the limits come from the checkpoint's `decision.json`.
+            /// The prompt comes from the checkpoint's `decision_template.jinja`, not its chat template.
             /// The model directory must have the checkpoint's `decision.json`,
-            /// `decision_template.jinja`, and `tokenizer.json`.
+            /// `decision_template.jinja`, and `tokenizer.json`,
+            /// and also `tokenizer_config.json`,
+            /// which the model reads to encode the text of a control token in a state or question.
             ///
-            /// The state must be text or JSON.
+            /// In throughput mode, each answer's ``DecisionSession/Diagnostics/duration``
+            /// includes a share of the time that the state's forward pass took.
+            ///
+            /// The state must be text or JSON, with finite numbers.
             /// ``MLXDecisionModel/systemPrompt``, ``MLXDecisionModel/closedThinkFallback``,
             /// ``MLXDecisionModel/rotationDebiasing``, ``MLXDecisionModel/prefixCaching``,
             /// and ``MLXDecisionModel/maximumBatchSize`` don't apply.

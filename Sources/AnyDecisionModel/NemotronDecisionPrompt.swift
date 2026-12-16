@@ -580,9 +580,17 @@ enum NemotronDecisionPrompt {
     /// Tokenizes the reads of a request and checks them, as `prepare_decisions` does.
     ///
     /// Each question's read must fit in `maximumTokens`, with the state.
-    /// `decision_utils.py` also limits a throughput read with all the questions;
-    /// this model reads each question on a copy of the state's keys and values,
-    /// as vLLM does when it splits a request, so it checks each question alone.
+    ///
+    /// In throughput mode, `decision_utils.py` packs the state and all the questions into one read,
+    /// and rejects a request whose packed read has more than `max_input_tokens` tokens
+    /// or more than `max_candidates_per_read` option codes in total.
+    /// This model reads each question in its own forward pass,
+    /// on a copy of the state's keys and values,
+    /// so it checks the tokens of the state and each question alone,
+    /// and `max_candidates_per_read` doesn't apply:
+    /// a question has at most as many codes as its type has in `decision.json`.
+    /// So this model can answer a throughput request that `decision_utils.py` rejects,
+    /// such as five questions with 256 options each.
     ///
     /// - Parameters:
     ///   - state: The state.
