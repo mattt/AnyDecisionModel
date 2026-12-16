@@ -128,6 +128,7 @@ private func fakeTokenTable(
         encode: fakeEncode,
         tokenID: fakeTokenID,
         addedTokenIDs: Set(addedTokenIDs.values),
+        unknownTokenID: nil,
         vocabularySize: vocabularySize
     )
 }
@@ -510,15 +511,18 @@ struct NemotronDecisionPromptTests {
     /// as it does when the tokenizer and `decision.json` don't match.
     private func tokenTableIsRejected(
         _ configuration: NemotronDecisionPrompt.Configuration,
+        encode: @escaping (String) -> [Int] = fakeEncode,
         tokenID: @escaping (String) -> Int? = fakeTokenID,
+        unknownTokenID: Int? = nil,
         vocabularySize: Int = 1 << 20
     ) -> Bool {
         do {
             _ = try NemotronDecisionPrompt.TokenTable(
                 configuration: configuration,
-                encode: fakeEncode,
+                encode: encode,
                 tokenID: tokenID,
                 addedTokenIDs: Set(addedTokenIDs.values),
+                unknownTokenID: unknownTokenID,
                 vocabularySize: vocabularySize
             )
             return false
@@ -541,6 +545,27 @@ struct NemotronDecisionPromptTests {
         #expect(tokenTableIsRejected(try configuration(), tokenID: { $0 == "C" ? nil : fakeTokenID($0) }))
         // The vocabulary has only 1,066 rows, so the code "B" (1066) has no output row.
         #expect(tokenTableIsRejected(try configuration(), vocabularySize: 1066))
+    }
+
+    @Test func tokenTableRejectsACodeThatIsTheUnknownToken() throws {
+        // The tokenizer writes "C" as its unknown token, 0, and looks "C" up as 0 too.
+        let unknown = 0
+        #expect(
+            tokenTableIsRejected(
+                try configuration(),
+                encode: { $0 == "C" ? [unknown] : fakeEncode($0) },
+                tokenID: { $0 == "C" ? unknown : fakeTokenID($0) },
+                unknownTokenID: unknown
+            )
+        )
+        // The same tokenizer without an unknown token passes.
+        #expect(
+            !tokenTableIsRejected(
+                try configuration(),
+                encode: { $0 == "C" ? [unknown] : fakeEncode($0) },
+                tokenID: { $0 == "C" ? unknown : fakeTokenID($0) }
+            )
+        )
     }
 
     @Test func tokenTableRejectsASeparatorThatIsNotAnAddedToken() throws {

@@ -484,12 +484,15 @@ enum NemotronDecisionPrompt {
         /// As `decision_utils.py` requires, the state-end token must be an added token.
         /// As `label_token_ids` requires, each code must be one known token,
         /// distinct from the other codes of its type.
+        /// A code that resolves to the tokenizer's unknown token isn't known,
+        /// as in Transformers' `template_utils.py`.
         ///
         /// - Parameters:
         ///   - configuration: The checkpoint's `decision.json`.
         ///   - encode: Tokenizes text, with added tokens recognized and no special tokens added.
         ///   - tokenID: Returns the ID of a token in the vocabulary, or `nil` if it is unknown.
         ///   - addedTokenIDs: The IDs of the tokenizer's added tokens.
+        ///   - unknownTokenID: The ID of the tokenizer's unknown token, if it has one.
         ///   - vocabularySize: The number of rows in the model's output projection.
         /// - Throws: ``DecisionError/modelUnavailable(_:)`` if the tokenizer and `decision.json` don't match.
         init(
@@ -497,6 +500,7 @@ enum NemotronDecisionPrompt {
             encode: (String) -> [Int],
             tokenID: (String) -> Int?,
             addedTokenIDs: Set<Int>,
+            unknownTokenID: Int?,
             vocabularySize: Int
         ) throws {
             func check(_ id: Int, _ name: String) throws {
@@ -519,7 +523,7 @@ enum NemotronDecisionPrompt {
             for (kind, labels) in configuration.labels {
                 let ids = try labels.map { code in
                     let encoded = encode(code)
-                    guard encoded.count == 1, let id = encoded.first, tokenID(code) == id else {
+                    guard encoded.count == 1, let id = encoded.first, id != unknownTokenID, tokenID(code) == id else {
                         throw DecisionError.modelUnavailable(
                             "decision.json: the \(kind) code \(code) is not one known token of the tokenizer."
                         )

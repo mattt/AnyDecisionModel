@@ -454,6 +454,7 @@ import Testing
                     encode: { tokenizer.encode(text: $0, addSpecialTokens: false) },
                     tokenID: { tokenizer.convertTokenToId($0) },
                     addedTokenIDs: resources.addedTokenIDs,
+                    unknownTokenID: tokenizer.unknownTokenId,
                     vocabularySize: resources.vocabularySize
                 )
             }

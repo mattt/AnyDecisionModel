@@ -174,6 +174,7 @@ import Foundation
                 encode: { tokenizer.encode(text: $0, addSpecialTokens: false) },
                 tokenID: { tokenizer.convertTokenToId($0) },
                 addedTokenIDs: addedTokenIDs,
+                unknownTokenID: tokenizer.unknownTokenId,
                 vocabularySize: vocabularySize
             )
             cachedTokenTable.withLock { $0 = table }
