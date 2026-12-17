@@ -7,13 +7,23 @@ import Testing
     import FoundationNetworking
 #endif
 
-// The fixtures follow the examples in OpenAI's Decisions guide and API reference:
+// Recorded fixtures, in Fixtures/OpenAI:
+//
+// - gpt-6-luna-response.json is the body of a response
+//   that `POST /v1/decisions` returned on December 17, 2026,
+//   for the three questions in `recordedQuestions`.
+//   The capture script parsed the body and wrote it again as indented JSON,
+//   so its whitespace and number formats are not the bytes that OpenAI sent.
+// - invalid-question-type-error.json is the body of an HTTP 400 response
+//   from the same day, for a question of the type "nonsense".
+//
+// The other fixtures are synthetic.
+// They follow the examples in OpenAI's Decisions guide and API reference:
 // the "damaged" predicate, the "department" choice, and the "severity" score.
-// The reference documents `name` on every answer,
-// so each fixture answer has `"name": null`, as for a question without a name.
+// Each answer has `"name": null`, as the recorded response has.
 // The probabilities and token counts of the batch fixture are chosen for these tests,
-// and the error body follows OpenAI's error format for its other APIs,
-// which the Decisions reference does not show.
+// including the nonzero cache counts, which the recorded response does not have,
+// and the other error bodies follow OpenAI's error format.
 
 private let fastRetries = RetryPolicy(
     strategy: .constant(duration: 0.001),
@@ -238,6 +248,101 @@ struct OpenAIDecisionModelTests {
     @Test func textSegmentsAreOneString() async throws {
         let text = try await requestText(state: .segments([.text("a"), .text("b")]), questions: [damaged])
         #expect(text.hasPrefix(#"{"input":"a\nb","#))
+    }
+
+    // MARK: - Recorded responses
+
+    /// The questions of the request that produced the recorded response.
+    private static let recordedQuestions: [Question] = [
+        .binary(instructions: "Is the package damaged?"),
+        .choice(instructions: "Which department?", options: [ChoiceOption("shipping"), ChoiceOption("billing")]),
+        .score(instructions: "How severe?", levels: ["minor", "moderate", "severe"]),
+    ]
+
+    /// The body of the request that produced the recorded response.
+    private static let recordedRequest = """
+        {"model": "gpt-6-luna", "input": "The package arrived with a crushed corner and a torn label.",
+         "questions": [{"type": "predicate", "instructions": "Is the package damaged?"},
+           {"type": "choice", "instructions": "Which department?",
+            "choices": [{"value": "shipping"}, {"value": "billing"}]},
+           {"type": "score", "instructions": "How severe?",
+            "levels": [{"label": "minor"}, {"label": "moderate"}, {"label": "severe"}]}]}
+        """
+
+    private static func fixture(_ name: String) throws -> String {
+        let url = try #require(
+            Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures/OpenAI")
+        )
+        return String(decoding: try Data(contentsOf: url), as: UTF8.self)
+    }
+
+    @Test func decodesRecordedResponse() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: try Self.fixture("gpt-6-luna-response"))
+        let session = DecisionSession(
+            model: makeModel(host),
+            state: "The package arrived with a crushed corner and a torn label."
+        )
+
+        let response = try await session.decide(Self.recordedQuestions)
+
+        // The request has the same fields and values as the one that was recorded.
+        let sent = try JSONSerialization.jsonObject(with: try #require(host.recorded.first).body) as? NSDictionary
+        let recorded = try JSONSerialization.jsonObject(with: Data(Self.recordedRequest.utf8)) as? NSDictionary
+        #expect(sent != nil)
+        #expect(sent == recorded)
+
+        let answers = try response.answers()
+        guard case .binary(let binary) = answers[0],
+            case .choice(let choice) = answers[1],
+            case .score(let score) = answers[2]
+        else {
+            Issue.record("Expected binary, choice, and score answers.")
+            return
+        }
+        #expect(binary.probability == 1)
+        #expect(binary.confidence == nil)
+        #expect(choice.value == "shipping")
+        #expect(choice.distribution.map(\.option) == ["shipping", "billing"])
+        #expect(choice.distribution.map(\.probability) == [1, 0])
+        #expect(choice.confidence == 1)
+        #expect(score.value == 0.5)
+        #expect(score.probabilities == [0.5, 0.5, 0])
+        #expect(score.confidence == 0.25)
+        #expect(score.levels.map(\.label) == ["minor", "moderate", "severe"])
+
+        #expect(response.modelID == "gpt-6-luna")
+        #expect(response.usage.inputTokenCount == 369)
+        #expect(response.usage.outputTokenCount == 0)
+        #expect(response.usage.cachedInputTokenCount == 0)
+        #expect(
+            response.metadata == [
+                "usage": [
+                    "input_tokens_details": ["cache_write_tokens": 0],
+                    "output_tokens_details": ["reasoning_tokens": 0],
+                    "total_tokens": 369,
+                ]
+            ]
+        )
+    }
+
+    @Test func recordedErrorIsNotRetried() async throws {
+        let body = try Self.fixture("invalid-question-type-error")
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: body, statusCode: 400)
+        let session = DecisionSession(model: makeModel(host), state: "ticket")
+
+        do {
+            _ = try await session.decide([damaged])
+            Issue.record("Expected the request to fail.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .httpError)
+            #expect(error.response?.status.code == 400)
+            #expect(error.bodyText == body)
+            #expect(error.message == "HTTP error (status 400): \(body)")
+            #expect(!error.isRetryable)
+        }
+        #expect(host.recorded.count == 1)
     }
 
     // MARK: - Answers
