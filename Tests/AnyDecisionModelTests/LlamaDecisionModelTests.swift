@@ -93,16 +93,18 @@ import Testing
                     levels: ["Routine", "Soon", "Immediate"]
                 ),
             ])
-            #expect(response.answers.count == 2)
-            #expect(response.usage.inputTokenCount > 0)
+            #expect(try response.answers().count == 2)
+            #expect((response.usage.inputTokenCount ?? 0) > 0)
+            // The model has no prefix cache.
+            #expect(response.usage.cachedInputTokenCount == 0)
 
-            guard case .choice(let choice) = response.answers[0] else {
+            guard case .choice(let choice) = try response.answers()[0] else {
                 Issue.record("Expected a choice answer.")
                 return
             }
             #expect(choice.distribution.contains { $0.option == choice.value })
 
-            guard case .score(let score) = response.answers[1] else {
+            guard case .score(let score) = try response.answers()[1] else {
                 Issue.record("Expected a score answer.")
                 return
             }
@@ -151,12 +153,12 @@ import Testing
                 .binary(instructions: "Is the customer requesting a refund?"),
             ])
 
-            #expect(response.diagnostics.count == 2)
+            #expect(response.testDiagnostics.count == 2)
             // Rotation debiasing evaluates the choice once per option (four prompts)
             // and the binary question once,
             // so the first answer's attributed duration is the longer one.
-            #expect(response.diagnostics[0].duration > response.diagnostics[1].duration)
-            #expect(response.diagnostics[1].duration > .zero)
+            #expect(response.testDiagnostics[0].duration > response.testDiagnostics[1].duration)
+            #expect(response.testDiagnostics[1].duration > .zero)
         }
 
         @Test func promptLongerThanBatchSize() async throws {

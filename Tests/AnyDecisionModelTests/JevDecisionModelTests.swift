@@ -36,7 +36,7 @@ private func requestBody(
     questions: [Question]
 ) async throws -> [String: Any] {
     let host = StubURLProtocol.Host()
-    // The response has no answers, so the call throws after the request is recorded.
+    // The response has no answers, so every decision fails after the request is recorded.
     host.enqueue(json: #"{"model": "m", "answers": {}}"#)
     _ = try? await DecisionSession(model: makeModel(host), state: state).decide(questions)
     let recorded = try #require(host.recorded.first)
@@ -87,13 +87,13 @@ struct JevDecisionModelTests {
         ])
         #expect(response.modelID == "jev-1.13.0")
         #expect(response.usage.inputTokenCount == 99)
-        guard case .choice(let choice) = response.answers[0] else {
+        guard case .choice(let choice) = try response.answers()[0] else {
             Issue.record("Expected a choice answer.")
             return
         }
         // Remote confidence is kept as it is.
         #expect(choice.confidence == 0.65)
-        #expect(response.answers[1] == .binary(Binary(probability: 0.9)))
+        #expect(try response.answers()[1] == .binary(Binary(probability: 0.9)))
     }
 
     @Test func typedChoicePreservesRemoteConfidence() async throws {
@@ -212,7 +212,7 @@ struct JevDecisionModelTests {
         #expect(response.modelID == "jev-1.13.0")
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 120, outputTokenCount: 0))
         #expect(
-            response.answers == [
+            try response.answers() == [
                 .binary(Binary(probability: 0.97)),
                 .choice(Choice("billing", ["billing": 0.9, "sales": 0.1], confidence: 0.8)),
                 .score(
@@ -225,7 +225,7 @@ struct JevDecisionModelTests {
                 ),
             ]
         )
-        #expect(response.diagnostics.isEmpty)
+        #expect(response.testDiagnostics.isEmpty)
     }
 
     /// The answer's levels come from the question, so the decoder ignores the legend.

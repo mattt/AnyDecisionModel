@@ -192,14 +192,15 @@ struct SystemOneQuestion: Encodable {
 
 /// A batch decision response in the System One `/v1/systemone` wire format.
 ///
-/// A `confidence` on a `noul` answer becomes ``Binary/confidence``.
-/// Some servers add fields that the package has no place for:
-/// a `legend` on a `score` answer,
-/// a `label_mass` on an answer,
-/// and `cached_tokens` and `cost` in `usage`.
-/// The decoder ignores these fields and every other unknown field.
-/// A `refusal` answer or an answer of an unknown type, such as `box`,
-/// fails to decode, as in version 0.8.
+/// A `confidence` on a `noul` answer becomes ``Binary/confidence``,
+/// a `label_mass` on an answer becomes ``DecisionSession/Diagnostics/allowedAnswerMass``,
+/// and `cached_tokens` in `usage` becomes ``DecisionSession/Usage/cachedInputTokenCount``.
+/// A `refusal` answer becomes a failed decision with the kind ``DecisionError/Kind/refusal``,
+/// and an answer that can't be decoded,
+/// such as one of an unknown type like `box`,
+/// becomes a failed decision with the kind ``DecisionError/Kind/decodingError``.
+/// Other top-level fields and usage fields go in ``metadata``.
+/// The decoder ignores other fields of an answer, such as a `legend` on a `score` answer.
 struct SystemOneResponse: Decodable {
     /// The identifier of the model that answered.
     var model: String
@@ -210,26 +211,124 @@ struct SystemOneResponse: Decodable {
     /// Token usage for the request.
     var usage: Usage?
 
-    struct Usage: Decodable {
-        var inputTokenCount: Int
-        var outputTokenCount: Int
+    /// The fields that the response does not read,
+    /// as ``DecisionSession/Response/metadata`` describes.
+    var metadata: [String: JSONValue]
 
-        private enum CodingKeys: String, CodingKey {
+    struct Usage: Decodable {
+        var inputTokenCount: Int?
+        var outputTokenCount: Int?
+        var cachedInputTokenCount: Int?
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
             case inputTokenCount = "input_tokens"
             case outputTokenCount = "output_tokens"
+            case cachedInputTokenCount = "cached_tokens"
         }
 
-        init(from decoder: any Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            inputTokenCount = try container.decodeIfPresent(Int.self, forKey: .inputTokenCount) ?? 0
-            outputTokenCount = try container.decodeIfPresent(Int.self, forKey: .outputTokenCount) ?? 0
+        /// The usage for a response.
+        var sessionUsage: DecisionSession.Usage {
+            DecisionSession.Usage(
+                inputTokenCount: inputTokenCount,
+                outputTokenCount: outputTokenCount,
+                cachedInputTokenCount: cachedInputTokenCount
+            )
         }
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case model
+        case answers
+        case usage
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        model = try container.decode(String.self, forKey: .model)
+        answers = try container.decode([String: SystemOneAnswer].self, forKey: .answers)
+        usage = try container.decodeIfPresent(Usage.self, forKey: .usage)
+        metadata = ResponseMetadata.unread(
+            from: decoder,
+            topLevelKeys: Set(CodingKeys.allCases.map(\.rawValue)),
+            usageKeys: Set(Usage.CodingKeys.allCases.map(\.rawValue))
+        )
     }
 }
 
-/// An answer in the System One wire format.
+/// Collects the fields of a response body that a backend does not read.
+enum ResponseMetadata {
+    /// A key for any field.
+    private struct FieldKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+
+        init(stringValue: String) {
+            self.stringValue = stringValue
+        }
+
+        init?(intValue: Int) {
+            return nil
+        }
+    }
+
+    /// Returns the top-level fields other than `topLevelKeys`,
+    /// and, under the key `usage`, the fields of the `usage` object other than `usageKeys`.
+    ///
+    /// Only those fields are decoded,
+    /// so a value that the backend reads, such as an answer,
+    /// can't fail the response here.
+    /// A field whose value ``JSONValue`` can't hold,
+    /// such as a number outside the range of `Double`, is left out.
+    /// The `usage` key is left out if every usage field is read.
+    static func unread(
+        from decoder: any Decoder,
+        topLevelKeys: Set<String>,
+        usageKeys: Set<String>
+    ) -> [String: JSONValue] {
+        guard let body = try? decoder.container(keyedBy: FieldKey.self) else { return [:] }
+        var metadata: [String: JSONValue] = [:]
+        for key in body.allKeys where !topLevelKeys.contains(key.stringValue) {
+            metadata[key.stringValue] = try? body.decode(JSONValue.self, forKey: key)
+        }
+        let usageKey = FieldKey(stringValue: "usage")
+        if let usage = try? body.nestedContainer(keyedBy: FieldKey.self, forKey: usageKey) {
+            var unread: [String: JSONValue] = [:]
+            for key in usage.allKeys where !usageKeys.contains(key.stringValue) {
+                unread[key.stringValue] = try? usage.decode(JSONValue.self, forKey: key)
+            }
+            if !unread.isEmpty {
+                metadata["usage"] = .object(unread)
+            }
+        }
+        return metadata
+    }
+}
+
+extension DecisionSession.Decision {
+    /// Returns the failed decision for a question that a keyed response doesn't answer.
+    ///
+    /// - Parameter index: The position of the question in its batch.
+    static func missingAnswer(index: Int) -> Self {
+        Self(.failure(.invalidResponse("No answer for the question at index \(index).", questionIndex: index)))
+    }
+}
+
+/// An answer in the System One wire format,
+/// or the error that belongs to its question.
 struct SystemOneAnswer: Decodable {
-    var answer: Answer
+    /// The answer, or a refusal or decoding error.
+    var result: Result<Answer, DecisionError>
+
+    /// The answer's `label_mass`, if any.
+    var labelMass: Double?
+
+    /// The decision for the answer.
+    var decision: DecisionSession.Decision {
+        DecisionSession.Decision(
+            result,
+            diagnostics: labelMass.map { DecisionSession.Diagnostics(allowedAnswerMass: $0) }
+        )
+    }
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -238,30 +337,52 @@ struct SystemOneAnswer: Decodable {
         case score
         case probabilities
         case confidence
+        case refusal
+        case labelMass = "label_mass"
     }
 
+    /// Decodes an answer.
+    ///
+    /// This initializer doesn't throw for a problem with the answer,
+    /// so that the problem fails only the answer's question.
     init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
+        do {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            labelMass = try? container.decodeIfPresent(Double.self, forKey: .labelMass)
+            result = try Self.result(from: container, decoder: decoder)
+        } catch {
+            result = .failure(.decodingFailed(error))
+        }
+    }
+
+    private static func result(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        decoder: any Decoder
+    ) throws -> Result<Answer, DecisionError> {
         let type = try container.decodeIfPresent(String.self, forKey: .type)
 
         if type == "noul" || (type == nil && container.contains(.noul)) {
-            answer = .binary(
-                Binary(
-                    probability: try container.decode(Double.self, forKey: .noul),
-                    confidence: try container.decodeIfPresent(Double.self, forKey: .confidence)
+            return .success(
+                .binary(
+                    Binary(
+                        probability: try container.decode(Double.self, forKey: .noul),
+                        confidence: try container.decodeIfPresent(Double.self, forKey: .confidence)
+                    )
                 )
             )
         } else if type == "choice" || (type == nil && container.contains(.choice)) {
-            // The executor orders the outcomes as the question's options.
+            // The session orders the outcomes as the question's options.
             // Sort them by name until then, so that the order does not depend on hashing.
             let probabilities = try container.decode([String: Double].self, forKey: .probabilities)
-            answer = .choice(
-                Choice(
-                    value: try container.decode(String.self, forKey: .choice),
-                    distribution: probabilities.sorted { $0.key < $1.key }.map {
-                        .init(option: $0.key, probability: $0.value)
-                    },
-                    confidence: try container.decode(Double.self, forKey: .confidence)
+            return .success(
+                .choice(
+                    Choice(
+                        value: try container.decode(String.self, forKey: .choice),
+                        distribution: probabilities.sorted { $0.key < $1.key }.map {
+                            .init(option: $0.key, probability: $0.value)
+                        },
+                        confidence: try container.decode(Double.self, forKey: .confidence)
+                    )
                 )
             )
         } else if type == "score" || (type == nil && container.contains(.score)) {
@@ -277,18 +398,26 @@ struct SystemOneAnswer: Decodable {
                 }
                 probabilities.append(value)
             }
-            answer = .score(
-                Score(
-                    value: try container.decode(Double.self, forKey: .score),
-                    probabilities: probabilities,
-                    confidence: try container.decode(Double.self, forKey: .confidence)
+            return .success(
+                .score(
+                    Score(
+                        value: try container.decode(Double.self, forKey: .score),
+                        probabilities: probabilities,
+                        confidence: try container.decode(Double.self, forKey: .confidence)
+                    )
                 )
             )
+        } else if type == "refusal" || (type == nil && container.contains(.refusal)) {
+            let text = try? container.decodeIfPresent(String.self, forKey: .refusal)
+            if let text, !text.isEmpty {
+                return .failure(.refusal(message: text))
+            }
+            return .failure(DecisionError(kind: .refusal, message: "The model refused to answer."))
         } else {
             throw DecodingError.dataCorrupted(
                 .init(
                     codingPath: decoder.codingPath,
-                    debugDescription: "The answer has no \"noul\", \"choice\", or \"score\" field."
+                    debugDescription: "The answer has no \"noul\", \"choice\", \"score\", or \"refusal\" field."
                 )
             )
         }

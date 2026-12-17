@@ -104,6 +104,145 @@ import Testing
         }
 
         @available(macOS 27, iOS 27, *)
+        @Test func logitsErrorFailsOnlyItsQuestion() async throws {
+            let scored = LockedState<[Int]>([])
+            let decisions = try await CoreAIDecisionModel.decisions(count: 3) { index in
+                scored.withLock { $0.append(index) }
+                if index == 1 {
+                    throw decisionError(for: CoreAIKit.DecisionError.noLogits, index: index)
+                }
+                return (
+                    .binary(Binary(probability: 0.25 * Double(index + 1))),
+                    DecisionSession.Diagnostics(evaluatedTokenCount: index + 1)
+                )
+            }
+
+            #expect(scored.withLock { $0 } == [0, 1, 2])
+            #expect(decisions.count == 3)
+            #expect(try decisions[0].answer == .binary(Binary(probability: 0.25)))
+            #expect(decisions[0].diagnostics == DecisionSession.Diagnostics(evaluatedTokenCount: 1))
+            expectDecisionError(.invalidResponse("The engine returned no logits.", questionIndex: 1)) {
+                try decisions[1].answer
+            }
+            #expect(decisions[1].diagnostics == nil)
+            #expect(try decisions[2].answer == .binary(Binary(probability: 0.75)))
+        }
+
+        @available(macOS 27, iOS 27, *)
+        @Test func tooFewLogitsFailsOnlyItsQuestion() async throws {
+            let decisions = try await CoreAIDecisionModel.decisions(count: 2) { index in
+                let tokenMap = index == 0 ? [[0], [1]] : [[0], [2]]
+                let values = try CoreAIDecisionModel.tokenLogProbabilities([0, 1], tokenMap: tokenMap, index: index)
+                return (
+                    .binary(Binary(probability: exp(values[0][0]))),
+                    DecisionSession.Diagnostics()
+                )
+            }
+
+            #expect(throws: Never.self) { try decisions[0].answer }
+            expectDecisionError(
+                .invalidResponse(
+                    "The engine returned 2 logits, fewer than the answer token IDs need.",
+                    questionIndex: 1
+                )
+            ) {
+                try decisions[1].answer
+            }
+        }
+
+        @available(macOS 27, iOS 27, *)
+        @Test func otherScoringErrorsStillThrow() async {
+            let failures: [any Error] = [
+                CancellationError(),
+                AnyDecisionModel.DecisionError.unsupportedQuestion(index: 1, reason: "Too long."),
+                AnyDecisionModel.DecisionError.modelUnavailable("The engine stopped."),
+                // An invalid response that names no question concerns the engine, not one question.
+                AnyDecisionModel.DecisionError.invalidResponse("The engine returned no logits."),
+                // An invalid response for another question is not this question's failure.
+                AnyDecisionModel.DecisionError.invalidResponse("x", questionIndex: 0),
+            ]
+            for failure in failures {
+                let scored = LockedState<[Int]>([])
+                await #expect {
+                    try await CoreAIDecisionModel.decisions(count: 3) { index in
+                        scored.withLock { $0.append(index) }
+                        if index == 1 { throw failure }
+                        return (.binary(Binary(probability: 0.5)), DecisionSession.Diagnostics())
+                    }
+                } throws: { error in
+                    String(describing: error) == String(describing: failure)
+                }
+                #expect(scored.withLock { $0 } == [0, 1])
+            }
+        }
+
+        /// The middle result of the simulated engine in ``usageCountsOnlyPromptsWithTiming(middle:)``.
+        enum MiddleResult: String, CaseIterable, CustomTestStringConvertible {
+            /// The engine throws `noLogits` after it reads the prompt, with no timing.
+            case noLogits
+            /// The engine returns too few logits for the answer tokens, with timing.
+            case shortLogits
+
+            var testDescription: String { rawValue }
+        }
+
+        /// Scores three binary questions of four tokens each with a simulated engine
+        /// whose middle prompt fails.
+        @available(macOS 27, iOS 27, *)
+        @Test(arguments: MiddleResult.allCases)
+        func usageCountsOnlyPromptsWithTiming(middle: MiddleResult) async throws {
+            let plans = (0 ..< 3).map { index in
+                CoreAIDecisionModel.Plan(
+                    question: .binary(instructions: "Question \(index)?"),
+                    tokenMap: [[0], [1]],
+                    rotations: [[0, 1]]
+                )
+            }
+            let calls = LockedState<[Int]>([])
+            let response = try await CoreAIDecisionModel.respond(
+                to: plans,
+                modelID: "simulated",
+                calibration: nil,
+                promptTokens: { _, _ in [10, 11, 12, 13] },
+                logits: { tokens, index in
+                    calls.withLock { $0.append(index) }
+                    let timing = CoreAIKit.Decision.Timing(promptTokens: tokens.count, reusedTokens: 3, seconds: 0)
+                    guard index == 1 else {
+                        return CoreAIKit.Decision.Logits(values: [0, 1], timing: timing)
+                    }
+                    switch middle {
+                    case .noLogits:
+                        throw decisionError(for: CoreAIKit.DecisionError.noLogits, index: index)
+                    case .shortLogits:
+                        return CoreAIKit.Decision.Logits(values: [0], timing: timing)
+                    }
+                }
+            )
+
+            #expect(calls.withLock { $0 } == [0, 1, 2])
+            #expect(response.modelID == "simulated")
+            #expect(throws: Never.self) { try response.decisions[0].answer }
+            #expect(throws: Never.self) { try response.decisions[2].answer }
+            guard case .failure(let error) = response.decisions[1].result else {
+                Issue.record("Expected a failed decision.")
+                return
+            }
+            #expect(error.kind == .invalidResponse)
+            #expect(error.questionIndex == 1)
+            #expect(response.usage.outputTokenCount == 0)
+            switch middle {
+            case .noLogits:
+                // The engine may have read part of the failed prompt, so the totals are unknown.
+                #expect(response.usage.inputTokenCount == nil)
+                #expect(response.usage.cachedInputTokenCount == nil)
+            case .shortLogits:
+                // The engine reported timing for every prompt.
+                #expect(response.usage.inputTokenCount == 12)
+                #expect(response.usage.cachedInputTokenCount == 9)
+            }
+        }
+
+        @available(macOS 27, iOS 27, *)
         @Test func kitErrorsMapToDecisionErrors() {
             let tooLong = CoreAIKit.DecisionError.promptTooLong(tokens: 9000, max: 8191)
             #expect(
@@ -252,10 +391,14 @@ import Testing
             let response = try await session.decide(questions)
             #expect(model.isLoaded)
             #expect(response.modelID == makeModel().modelID)
-            #expect(response.usage.inputTokenCount > 0)
+            #expect((response.usage.inputTokenCount ?? 0) > 0)
             #expect(response.usage.outputTokenCount == 0)
-            #expect(response.diagnostics.count == questions.count)
-            for diagnostics in response.diagnostics {
+            #expect(
+                response.usage.cachedInputTokenCount
+                    == response.testDiagnostics.map(\.cachedTokenCount).reduce(0, +)
+            )
+            #expect(response.testDiagnostics.count == questions.count)
+            for diagnostics in response.testDiagnostics {
                 #expect(diagnostics.allowedAnswerMass > 0 && diagnostics.allowedAnswerMass <= 1)
                 #expect(diagnostics.cachedTokenCount > 0)
                 #expect(diagnostics.evaluatedTokenCount > 0)
@@ -271,8 +414,8 @@ import Testing
             let session = DecisionSession(model: model, state: .text(ticket))
             try await session.prewarm()
             let response = try await session.decide(questions)
-            #expect(response.diagnostics[0].cachedTokenCount == prefix)
-            for diagnostics in response.diagnostics {
+            #expect(response.testDiagnostics[0].cachedTokenCount == prefix)
+            for diagnostics in response.testDiagnostics {
                 #expect(diagnostics.cachedTokenCount >= prefix)
             }
         }
@@ -294,7 +437,7 @@ import Testing
             let together = try await DecisionSession(model: model, state: .text(ticket)).decide(questions)
             for index in questions.indices {
                 expectClose(
-                    probabilities(together.answers[index]),
+                    probabilities(try together.answers()[index]),
                     alone[index],
                     tolerance: tolerance,
                     "together: \(index)"
@@ -304,7 +447,7 @@ import Testing
             // In reverse order.
             let reversed = try await DecisionSession(model: model, state: .text(ticket)).decide(questions.reversed())
             for index in questions.indices {
-                let answer = reversed.answers[questions.count - 1 - index]
+                let answer = try reversed.answers()[questions.count - 1 - index]
                 expectClose(probabilities(answer), alone[index], tolerance: tolerance, "reversed: \(index)")
             }
 
@@ -319,7 +462,7 @@ import Testing
             let unrelatedResponse = try await DecisionSession(model: model, state: .text(ticket))
                 .decide(unrelated + questions)
             for index in questions.indices {
-                let answer = unrelatedResponse.answers[unrelated.count + index]
+                let answer = try unrelatedResponse.answers()[unrelated.count + index]
                 expectClose(probabilities(answer), alone[index], tolerance: tolerance, "unrelated: \(index)")
             }
         }
@@ -371,10 +514,11 @@ import Testing
                 .decide([questions[0]])
             #expect(
                 fallbackResponse.usage.inputTokenCount
-                    == originalResponse.usage.inputTokenCount + fallbackTokens.count - originalTokens.count
+                    == originalResponse.usage.inputTokenCount.map { $0 + fallbackTokens.count - originalTokens.count }
             )
             #expect(
-                fallbackResponse.diagnostics[0].cachedTokenCount == originalResponse.diagnostics[0].cachedTokenCount
+                fallbackResponse.testDiagnostics[0].cachedTokenCount
+                    == originalResponse.testDiagnostics[0].cachedTokenCount
             )
         }
 
@@ -387,15 +531,15 @@ import Testing
                 .decide(questions)
             for index in questions.indices {
                 expectClose(
-                    probabilities(cached.answers[index]),
-                    probabilities(uncached.answers[index]),
+                    probabilities(try cached.answers()[index]),
+                    probabilities(try uncached.answers()[index]),
                     tolerance: halfPrecisionTolerance,
                     "cache: \(index)"
                 )
-                #expect(uncached.diagnostics[index].cachedTokenCount == 0)
-                #expect(cached.diagnostics[index].cachedTokenCount > 0)
-                #expect(uncached.diagnostics[index].duration > .zero)
-                #expect(cached.diagnostics[index].duration > .zero)
+                #expect(uncached.testDiagnostics[index].cachedTokenCount == 0)
+                #expect(cached.testDiagnostics[index].cachedTokenCount > 0)
+                #expect(uncached.testDiagnostics[index].duration > .zero)
+                #expect(cached.testDiagnostics[index].duration > .zero)
             }
         }
 
@@ -407,8 +551,8 @@ import Testing
             let second = try await session.decide(questions)
             for index in questions.indices {
                 expectClose(
-                    probabilities(first.answers[index]),
-                    probabilities(second.answers[index]),
+                    probabilities(try first.answers()[index]),
+                    probabilities(try second.answers()[index]),
                     tolerance: 1e-6,
                     "repeat: \(index)"
                 )

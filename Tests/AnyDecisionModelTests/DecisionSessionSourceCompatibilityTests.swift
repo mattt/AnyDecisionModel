@@ -28,7 +28,7 @@ struct DecisionSessionSourceCompatibilityTests {
         let choiceFromOptions: (String, [ChoiceOption]) async throws -> Choice<String> = session.choice
         let score: (String, [String]) async throws -> Score = session.score
 
-        #expect(try await decideBatch([.binary(instructions: "A?")]).answers.count == 1)
+        #expect(try await decideBatch([.binary(instructions: "A?")]).answers().count == 1)
         #expect(try await decideOne(.binary(instructions: "B?")) == .binary(Binary(probability: 0.5)))
         #expect(try await probability("C?", nil) == 0.5)
         #expect(try await choiceOfType("D?", Department.self).value == .billing)
@@ -90,7 +90,9 @@ struct DecisionSessionSourceCompatibilityTests {
         let score: (String, [String], DecisionOptions) async throws -> Score = session.score
 
         #expect(
-            try await decideBatch([.binary(instructions: "A?")], options).answers == [.binary(Binary(probability: 0.9))]
+            try await decideBatch([.binary(instructions: "A?")], options).answers() == [
+                .binary(Binary(probability: 0.9))
+            ]
         )
         #expect(try await decideOne(.binary(instructions: "B?"), options) == .binary(Binary(probability: 0.9)))
         #expect(try await probability("C?", nil, options) == 0.9)

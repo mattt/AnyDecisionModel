@@ -220,7 +220,7 @@ struct SystemOneNemotronDecisionTests {
 
         #expect(response.modelID == Self.modelID)
         #expect(
-            response.answers == [
+            try response.answers() == [
                 .choice(Choice("operations", ["billing": 0.03, "operations": 0.97], confidence: 0.97)),
                 .binary(Binary(probability: 0.92, confidence: 0.92)),
                 .score(

@@ -47,7 +47,7 @@ private struct ExternalDecisionModel: DecisionModel {
                     throw DecisionError.unsupportedQuestion(index: index, reason: "Unknown question kind.")
                 }
             }
-            return DecisionSession.Response(modelID: "external", answers: answers)
+            return DecisionSession.Response(modelID: "external", decisions: answers.map { .init(.success($0)) })
         }
     }
 }
@@ -158,13 +158,13 @@ struct ExternalClientTests {
         let response = try await session.decide(questions)
 
         #expect(
-            response.answers.map(describe) == [
+            try response.answers().map(describe) == [
                 "binary 0.92 0.6",
                 #"choice billing ["billing", "technical"] 0.0"#,
                 #"score 1.0 ["Calm", "Angry"] 1.0"#,
             ]
         )
-        guard case .score(let score) = response.answers[2] else {
+        guard case .score(let score) = try response.answers()[2] else {
             Issue.record("Expected a score answer.")
             return
         }

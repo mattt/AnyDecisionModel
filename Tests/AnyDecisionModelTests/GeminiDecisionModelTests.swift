@@ -26,7 +26,7 @@ private func requestData(
     options: DecisionOptions = DecisionOptions()
 ) async throws -> Data {
     let host = StubURLProtocol.Host()
-    // The response has no answers, so the call throws after the request is recorded.
+    // The response has no answers, so every decision fails after the request is recorded.
     host.enqueue(json: #"{"answers": {}}"#)
     let model = model?(host) ?? makeModel(host)
     _ = try? await DecisionSession(model: model, state: state, options: options).decide(questions)
@@ -225,7 +225,7 @@ struct GeminiDecisionModelTests {
                 )
         )
         #expect(
-            response.answers == [
+            try response.answers() == [
                 .binary(Binary(probability: 0.93, confidence: 0.93)),
                 .choice(Choice("billing", ["billing": 0.85, "technical": 0.1, "sales": 0.05], confidence: 0.85)),
                 .score(
@@ -238,7 +238,7 @@ struct GeminiDecisionModelTests {
                 ),
             ]
         )
-        #expect(response.diagnostics.isEmpty)
+        #expect(response.testDiagnostics.isEmpty)
     }
 
     @Test func decodesUsageByModality() async throws {
@@ -280,6 +280,11 @@ struct GeminiDecisionModelTests {
         arguments: [
             // The ordinary duplicate is added.
             (#"[{"modality": "text", "tokens": 4}, {"modality": "text", "tokens": 6}]"#, ["text": 10]),
+            // An explicit zero is a count.
+            (#"[{"modality": "text", "tokens": 0}, {"modality": "image", "tokens": 5}]"#, ["text": 0, "image": 5]),
+            // An omitted or null count is not zero, so it makes the breakdown invalid.
+            (#"[{"modality": "text"}, {"modality": "image", "tokens": 5}]"#, [:]),
+            (#"[{"modality": "text", "tokens": null}, {"modality": "image", "tokens": 5}]"#, [:]),
             // A negative count makes the breakdown invalid.
             (#"[{"modality": "text", "tokens": 12}, {"modality": "image", "tokens": -2}]"#, [:]),
             // A sum that overflows makes the breakdown invalid instead of trapping.
@@ -311,7 +316,7 @@ struct GeminiDecisionModelTests {
         let response = try await response(
             usage: #"{"total_input_tokens": 3, "input_tokens_by_modality": \#(breakdown), "total_output_tokens": 0}"#
         )
-        #expect(response.answers == [.binary(Binary(probability: 0.5, confidence: 0.5))])
+        #expect(try response.answers() == [.binary(Binary(probability: 0.5, confidence: 0.5))])
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 3, outputTokenCount: 0))
     }
 
@@ -339,6 +344,8 @@ struct GeminiDecisionModelTests {
         let session = DecisionSession(model: makeModel(host), state: "state")
         let response = try await session.decide([.binary(instructions: "x")])
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 12, outputTokenCount: 0))
+        // Gemini's total has no typed property, so it is kept in the metadata.
+        #expect(response.metadata == ["usage": ["total_tokens": 12]])
     }
 
     /// Gemini Decision 2 returns binary probabilities from 0 through 1, without the clamp of Decision 1.
@@ -353,12 +360,24 @@ struct GeminiDecisionModelTests {
         #expect(answer == .binary(Binary(probability: probability, confidence: 1.0)))
     }
 
-    @Test func missingUsageDecodesAsZero() async throws {
+    @Test func missingUsageDecodesAsNil() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: #"{"answers": {"0": {"type": "noul", "noul": 0.5, "confidence": 0.5}}}"#)
+        host.enqueue(
+            json:
+                #"{"answers": {"0": {"type": "noul", "noul": 0.5, "confidence": 0.5}}, "usage": {"total_input_tokens": 4}}"#
+        )
         let session = DecisionSession(model: makeModel(host), state: "state")
+
         let response = try await session.decide([.binary(instructions: "x")])
         #expect(response.usage == DecisionSession.Usage())
+        #expect(response.usage.inputTokenCount == nil)
+        #expect(response.usage.outputTokenCount == nil)
+        #expect(response.metadata.isEmpty)
+
+        let partial = try await session.decide([.binary(instructions: "x")])
+        #expect(partial.usage.inputTokenCount == 4)
+        #expect(partial.usage.outputTokenCount == nil)
     }
 
     @Test func batchOrderDoesNotChangeAnswers() async throws {
@@ -399,7 +418,7 @@ struct GeminiDecisionModelTests {
             // Put the answers back in the original question order.
             var byQuestion = [Answer?](repeating: nil, count: questions.count)
             for (position, index) in order.enumerated() {
-                byQuestion[index] = response.answers[position]
+                byQuestion[index] = try response.answers()[position]
             }
             return byQuestion.compactMap { $0 }
         }
@@ -538,6 +557,36 @@ struct GeminiDecisionModelTests {
         } catch let error as DecisionError where error.kind == .decodingError {
             #expect(!error.message.hasPrefix("Invalid response: No answer"))
         }
+    }
+
+    @Test func answerThatNoValueCanHoldFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"answers": {"0": {"type": "noul", "noul": 0.5}, "1": {"type": "noul", "noul": 1e400}}}"#
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.5)))
+        guard case .failure(let error) = response.decisions[1].result else {
+            Issue.record("Expected a failed decision.")
+            return
+        }
+        #expect(error.kind == .decodingError)
+        #expect(error.questionIndex == 1)
+    }
+
+    @Test func unrequestedAnswerThatNoValueCanHoldIsIgnored() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"answers": {"0": {"type": "noul", "noul": 0.5}, "unexpected": {"type": "noul", "noul": 1e400}}}"#
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        #expect(try response.answers() == [.binary(Binary(probability: 0.5))])
     }
 
     @Test func missingAnswer() async throws {
@@ -1040,13 +1089,13 @@ struct GeminiDecisionModelLiveTests {
             .score(instructions: "How urgent is this ticket?", levels: ["Routine", "Soon", "Immediate"]),
         ])
 
-        guard case .binary(let binary) = response.answers[0] else {
+        guard case .binary(let binary) = try response.answers()[0] else {
             Issue.record("Expected a binary answer.")
             return
         }
         // Gemini Decision 2 returns probabilities from 0 through 1.
         #expect((0 ... 1).contains(binary.probability))
-        #expect(response.usage.inputTokenCount > 0)
+        #expect((response.usage.inputTokenCount ?? 0) > 0)
     }
 
     @Test func image() async throws {

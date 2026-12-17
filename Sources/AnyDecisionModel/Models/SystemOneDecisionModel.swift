@@ -355,22 +355,13 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
                 extraBody: extraBody
             )
             let response = try await model.send(body, headers: headers)
-            let answers = try zip(questions.indices, keys).map { index, key in
-                guard let answer = response.answers[key] else {
-                    throw DecisionError.invalidResponse(
-                        "No answer for the question at index \(index).",
-                        questionIndex: index
-                    )
-                }
-                return answer.answer.completed(for: questions[index])
-            }
             return DecisionSession.Response(
                 modelID: response.model,
-                answers: answers,
-                usage: DecisionSession.Usage(
-                    inputTokenCount: response.usage?.inputTokenCount ?? 0,
-                    outputTokenCount: response.usage?.outputTokenCount ?? 0
-                )
+                decisions: keys.enumerated().map { index, key in
+                    response.answers[key]?.decision ?? .missingAnswer(index: index)
+                },
+                usage: response.usage?.sessionUsage ?? DecisionSession.Usage(),
+                metadata: response.metadata
             )
         }
     }

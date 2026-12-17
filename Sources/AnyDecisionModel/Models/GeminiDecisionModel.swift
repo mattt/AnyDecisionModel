@@ -149,23 +149,13 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             if let feedback = response.promptFeedback, let reason = feedback.blockReason {
                 throw DecisionError.inputBlocked(reason: reason, message: feedback.blockReasonMessage)
             }
-            let answers = try zip(questions.indices, keys).map { index, key in
-                guard let answer = response.answers[key] else {
-                    throw DecisionError.invalidResponse(
-                        "No answer for the question at index \(index).",
-                        questionIndex: index
-                    )
-                }
-                return answer.answer.completed(for: questions[index])
-            }
             return DecisionSession.Response(
                 modelID: response.model ?? model.modelID,
-                answers: answers,
-                usage: DecisionSession.Usage(
-                    inputTokenCount: response.usage?.inputTokenCount ?? 0,
-                    outputTokenCount: response.usage?.outputTokenCount ?? 0,
-                    inputTokenCountsByModality: response.usage?.inputTokenCountsByModality ?? [:]
-                )
+                decisions: keys.enumerated().map { index, key in
+                    response.answers[key]?.decision ?? .missingAnswer(index: index)
+                },
+                usage: response.usage?.sessionUsage ?? DecisionSession.Usage(),
+                metadata: response.metadata
             )
         }
     }
@@ -653,24 +643,30 @@ struct GeminiResponse: Decodable {
     /// Feedback about the input, present when the input was blocked.
     var promptFeedback: GeminiPromptFeedback?
 
+    /// The fields that the response does not read,
+    /// as ``DecisionSession/Response/metadata`` describes.
+    var metadata: [String: JSONValue]
+
     struct Usage: Decodable {
-        var inputTokenCount: Int
-        var outputTokenCount: Int
+        var inputTokenCount: Int?
+        var outputTokenCount: Int?
 
         /// The input tokens for each modality, keyed by the modality string that Gemini sends,
         /// such as `text`, `image`, or `audio`.
         ///
         /// Gemini counts the tokens of a PDF document as `image`.
-        /// The dictionary is empty if the breakdown is missing or invalid.
+        /// The dictionary is empty if the breakdown is missing or invalid,
+        /// including a breakdown with an entry that has no integer count,
+        /// so that a count that Gemini omits is never read as zero.
         var inputTokenCountsByModality: [String: Int]
 
         /// One entry of the breakdown.
         private struct ModalityCount: Decodable {
             var modality: String
-            var tokens: Int?
+            var tokens: Int
         }
 
-        private enum CodingKeys: String, CodingKey {
+        enum CodingKeys: String, CodingKey, CaseIterable {
             case inputTokenCount = "total_input_tokens"
             case outputTokenCount = "total_output_tokens"
             case inputTokenCountsByModality = "input_tokens_by_modality"
@@ -678,13 +674,22 @@ struct GeminiResponse: Decodable {
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            inputTokenCount = try container.decodeIfPresent(Int.self, forKey: .inputTokenCount) ?? 0
-            outputTokenCount = try container.decodeIfPresent(Int.self, forKey: .outputTokenCount) ?? 0
+            inputTokenCount = try container.decodeIfPresent(Int.self, forKey: .inputTokenCount)
+            outputTokenCount = try container.decodeIfPresent(Int.self, forKey: .outputTokenCount)
             // The breakdown is informational,
             // so a malformed one must not fail the response,
             // which would hide the answers or a blocked input.
             let entries = try? container.decodeIfPresent([ModalityCount].self, forKey: .inputTokenCountsByModality)
             inputTokenCountsByModality = Self.counts(entries ?? [])
+        }
+
+        /// The usage for a response.
+        var sessionUsage: DecisionSession.Usage {
+            DecisionSession.Usage(
+                inputTokenCount: inputTokenCount,
+                outputTokenCount: outputTokenCount,
+                inputTokenCountsByModality: inputTokenCountsByModality
+            )
         }
 
         /// Returns the token counts for each modality,
@@ -696,9 +701,8 @@ struct GeminiResponse: Decodable {
         private static func counts(_ entries: [ModalityCount]) -> [String: Int] {
             var counts: [String: Int] = [:]
             for entry in entries {
-                let tokens = entry.tokens ?? 0
-                guard tokens >= 0 else { return [:] }
-                let (sum, overflow) = counts[entry.modality, default: 0].addingReportingOverflow(tokens)
+                guard entry.tokens >= 0 else { return [:] }
+                let (sum, overflow) = counts[entry.modality, default: 0].addingReportingOverflow(entry.tokens)
                 guard !overflow else { return [:] }
                 counts[entry.modality] = sum
             }
@@ -706,7 +710,7 @@ struct GeminiResponse: Decodable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
         case model
         case answers
         case usage
@@ -724,6 +728,11 @@ struct GeminiResponse: Decodable {
         } else {
             answers = try container.decode([String: SystemOneAnswer].self, forKey: .answers)
         }
+        metadata = ResponseMetadata.unread(
+            from: decoder,
+            topLevelKeys: Set(CodingKeys.allCases.map(\.rawValue)),
+            usageKeys: Set(Usage.CodingKeys.allCases.map(\.rawValue))
+        )
     }
 }
 

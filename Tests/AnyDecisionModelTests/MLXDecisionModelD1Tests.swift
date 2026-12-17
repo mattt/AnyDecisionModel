@@ -170,7 +170,7 @@ import Testing
                 let question = testCase.question.question
                 let session = DecisionSession(model: model, state: testCase.state.state)
                 let response = try await session.decide([question])
-                let probabilities = answerProbabilities(response.answers[0], question: question)
+                let probabilities = answerProbabilities(try response.answers()[0], question: question)
 
                 let float32Difference = maximumDifference(probabilities, testCase.float32Probabilities)
                 let float16Difference = maximumDifference(probabilities, testCase.probabilities)
@@ -193,7 +193,10 @@ import Testing
                     let session = DecisionSession(model: makeD1Model(prefixCaching: prefixCaching), state: state)
                     let response = try await session.decide(questions)
                     for (index, testCase) in cases.enumerated() {
-                        let probabilities = answerProbabilities(response.answers[index], question: questions[index])
+                        let probabilities = answerProbabilities(
+                            try response.answers()[index],
+                            question: questions[index]
+                        )
                         largest = max(largest, maximumDifference(probabilities, testCase.float32Probabilities))
                         #expect(
                             maximumDifference(probabilities, testCase.float32Probabilities)
@@ -202,7 +205,7 @@ import Testing
                         )
                     }
                     if prefixCaching, cases.count > 1 {
-                        #expect(response.diagnostics.contains { $0.cachedTokenCount > 0 })
+                        #expect(response.testDiagnostics.contains { $0.cachedTokenCount > 0 })
                     }
                 }
             }
@@ -222,14 +225,16 @@ import Testing
             let state = testCase.state.state
             let session = DecisionSession(model: makeD1Model(rotationDebiasing: true), state: state)
             let response = try await session.decide([question])
-            let probabilities = answerProbabilities(response.answers[0], question: question)
+            let probabilities = answerProbabilities(try response.answers()[0], question: question)
 
             // Ask each rotation of the options separately, and average by option name.
             let plain = DecisionSession(model: makeD1Model(), state: state)
             var expected = [Double](repeating: 0, count: options.count)
             for start in options.indices {
                 let rotated = Array(options[start...] + options[..<start])
-                let answer = try await plain.decide([.choice(instructions: instructions, options: rotated)]).answers[0]
+                let answer = try await plain.decide([.choice(instructions: instructions, options: rotated)]).answers()[
+                    0
+                ]
                 guard case .choice(let choice) = answer else { continue }
                 for (index, option) in options.enumerated() {
                     expected[index] += choice.probability(of: option.name) / Double(options.count)
@@ -272,7 +277,7 @@ import Testing
             let testCase = try #require(fixture.cases.first { $0.name == "ticket team" })
             let question = testCase.question.question
             let response = try await DecisionSession(model: model, state: testCase.state.state).decide([question])
-            let probabilities = answerProbabilities(response.answers[0], question: question)
+            let probabilities = answerProbabilities(try response.answers()[0], question: question)
             #expect(maximumDifference(probabilities, testCase.float32Probabilities) <= Self.float32Tolerance)
         }
     }

@@ -44,7 +44,7 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
     /// Sends questions and returns the request body.
     func requestBody(for questions: [Question]) async throws -> Data {
         let host = StubURLProtocol.Host()
-        // The response has no answers, so the call throws after the request is recorded.
+        // The response has no answers, so every decision fails after the request is recorded.
         host.enqueue(json: #"{"model": "m", "answers": {}}"#)
         let session = DecisionSession(model: try makeModel(host), state: "The checkout is down.")
         _ = try? await session.decide(questions)

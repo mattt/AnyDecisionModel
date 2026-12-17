@@ -54,7 +54,7 @@ struct ThresholdDecisionModel: DecisionModel {
                     )
                 }
             }
-            return DecisionSession.Response(modelID: "threshold", answers: answers)
+            return DecisionSession.Response(modelID: "threshold", decisions: answers.map { .init(.success($0)) })
         }
     }
 }
@@ -194,7 +194,7 @@ struct DecisionOptionsTests {
         ])
 
         #expect(response.modelID == "threshold")
-        #expect(response.answers.count == 3)
+        #expect(try response.answers().count == 3)
         let request = try #require(model.received.withLock { $0.first })
         #expect(request.state == .json(["id": 7]))
         #expect(request.questions.count == 3)

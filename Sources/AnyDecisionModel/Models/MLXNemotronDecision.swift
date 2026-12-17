@@ -525,8 +525,16 @@ import Foundation
             return DecisionSession.Response(
                 modelID: model.modelID,
                 answers: answers,
-                usage: DecisionSession.Usage(inputTokenCount: inputTokenCount, outputTokenCount: 0),
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                usage: DecisionSession.Usage(
+                    inputTokenCount: inputTokenCount,
+                    outputTokenCount: 0,
+                    // When the state sees its own question, each read starts with an empty cache.
+                    // When it sees no questions, the input count holds the shared state once,
+                    // but each decision's diagnostics count the state as cached,
+                    // so their sum is not a part of the input count.
+                    cachedInputTokenCount: layout == .stateSeesOwnQuestion ? 0 : nil
+                )
             )
         }
 
