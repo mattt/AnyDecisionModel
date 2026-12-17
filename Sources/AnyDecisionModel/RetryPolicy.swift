@@ -188,6 +188,39 @@ public struct RetryPolicy: Hashable, Sendable, Sequence {
         return clamp(Double(seconds) + Double(attoseconds) * 1e-18)
     }
 
+    /// Runs an operation and runs it again after each error that the policy retries,
+    /// until it succeeds or the policy stops producing delays.
+    ///
+    /// Only a ``DecisionError`` that ``shouldRetry(_:)`` accepts is retried.
+    /// Any other error, and the last retryable error, is thrown.
+    /// The method checks for cancellation before each retry.
+    ///
+    /// - Parameters:
+    ///   - checksCancellationFirst: Whether to check for cancellation
+    ///     before the first attempt too.
+    ///   - operation: The operation to run.
+    func run<T>(
+        checksCancellationFirst: Bool = false,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        var retrier = makeIterator()
+        var isRetry = false
+        while true {
+            if checksCancellationFirst || isRetry {
+                try Task.checkCancellation()
+            }
+            do {
+                return try await operation()
+            } catch let error as DecisionError {
+                guard shouldRetry(error), let generatedDelay = retrier.next() else {
+                    throw error
+                }
+                try await Task.sleep(for: .seconds(delay(generatedDelay, retryAfter: error.retryAfter)))
+                isRetry = true
+            }
+        }
+    }
+
     private func clamp(_ delay: TimeInterval) -> TimeInterval {
         guard !delay.isNaN else { return 0 }
         return Swift.min(

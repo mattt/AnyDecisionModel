@@ -413,27 +413,12 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
             headers["Authorization"] = "Bearer \(apiKey)"
         }
 
-        var retrier = retryPolicy.makeIterator()
-        var isRetry = false
-        while true {
-            if requiresAPIKey || isRetry {
-                try Task.checkCancellation()
-            }
+        return try await retryPolicy.run(checksCancellationFirst: requiresAPIKey) { [headers] in
+            let (data, _) = try await urlSession.send(.post, url: url, headers: headers, body: body)
             do {
-                let (data, _) = try await urlSession.send(.post, url: url, headers: headers, body: body)
-                do {
-                    return try JSONDecoder().decode(SystemOneResponse.self, from: data)
-                } catch {
-                    throw DecisionError.decodingFailed(error)
-                }
-            } catch let error as DecisionError {
-                guard retryPolicy.shouldRetry(error), let generatedDelay = retrier.next() else {
-                    throw error
-                }
-
-                let delay = retryPolicy.delay(generatedDelay, retryAfter: error.retryAfter)
-                try await Task.sleep(for: .seconds(delay))
-                isRetry = true
+                return try JSONDecoder().decode(SystemOneResponse.self, from: data)
+            } catch {
+                throw DecisionError.decodingFailed(error)
             }
         }
     }
