@@ -90,6 +90,36 @@ extension DecisionState {
             .joined(separator: "\n")
         }
 
+        /// Returns the segments with each run of adjacent text segments
+        /// joined by newlines into one text segment,
+        /// and with empty text segments left out.
+        ///
+        /// The Gemini and OpenAI backends send a state with attachments in this form.
+        static func joiningAdjacentText(_ segments: [Segment]) -> [Segment] {
+            var result: [Segment] = []
+            var pendingText: [String] = []
+            func flushText() {
+                let text = pendingText.joined(separator: "\n")
+                if !text.isEmpty {
+                    result.append(.text(text))
+                }
+                pendingText = []
+            }
+            for segment in segments {
+                switch segment {
+                case .text(let text):
+                    if !text.isEmpty {
+                        pendingText.append(text)
+                    }
+                case .attachment:
+                    flushText()
+                    result.append(segment)
+                }
+            }
+            flushText()
+            return result
+        }
+
         fileprivate var jsonValue: JSONValue {
             switch self {
             case .text(let text):

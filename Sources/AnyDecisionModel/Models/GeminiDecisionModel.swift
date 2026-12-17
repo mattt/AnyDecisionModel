@@ -588,34 +588,20 @@ enum GeminiInput: Encodable, Equatable {
             self = .text(try state.textOrJSONValue().promptText)
             return
         }
-        var blocks: [Block] = []
-        var pendingText: [String] = []
-        func flushText() {
-            let text = pendingText.joined(separator: "\n")
-            if !text.isEmpty {
-                blocks.append(.text(text))
-            }
-            pendingText = []
-        }
-        for segment in segments {
-            switch segment {
-            case .text(let text):
-                if !text.isEmpty {
-                    pendingText.append(text)
-                }
-            case .attachment(let attachment):
-                flushText()
-                blocks.append(
-                    .media(
+        self = .blocks(
+            DecisionState.Segment.joiningAdjacentText(segments).map { segment in
+                switch segment {
+                case .text(let text):
+                    return .text(text)
+                case .attachment(let attachment):
+                    return .media(
                         type: attachment.kind.rawValue,
                         source: attachment.source,
                         resolution: options.resolution(for: attachment.kind)
                     )
-                )
+                }
             }
-        }
-        flushText()
-        self = .blocks(blocks)
+        )
     }
 
     func encode(to encoder: any Encoder) throws {

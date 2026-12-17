@@ -1,0 +1,61 @@
+{
+ "model": "gpt-6-luna",
+ "answers": [
+  {
+   "type": "predicate",
+   "name": null,
+   "probability": 1.0
+  },
+  {
+   "type": "choice",
+   "name": null,
+   "choice": "shipping",
+   "probabilities": [
+    {
+     "value": "shipping",
+     "probability": 1.0
+    },
+    {
+     "value": "billing",
+     "probability": 0.0
+    }
+   ],
+   "confidence": 1.0
+  },
+  {
+   "type": "score",
+   "name": null,
+   "score": 0.5,
+   "probabilities": [
+    {
+     "value": 0,
+     "label": "minor",
+     "probability": 0.5
+    },
+    {
+     "value": 1,
+     "label": "moderate",
+     "probability": 0.5
+    },
+    {
+     "value": 2,
+     "label": "severe",
+     "probability": 0.0
+    }
+   ],
+   "confidence": 0.25
+  }
+ ],
+ "usage": {
+  "input_tokens": 369,
+  "input_tokens_details": {
+   "cached_tokens": 0,
+   "cache_write_tokens": 0
+  },
+  "output_tokens": 0,
+  "output_tokens_details": {
+   "reasoning_tokens": 0
+  },
+  "total_tokens": 369
+ }
+}
