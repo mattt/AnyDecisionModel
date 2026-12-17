@@ -31,7 +31,8 @@ public struct DecisionRequest: Hashable, Sendable {
 ///
 /// A common option is a hint that a backend can ignore
 /// without a change to an answer.
-/// No backend in this package reads ``cacheKey`` or ``userID`` yet.
+/// ``OpenAIDecisionModel`` sends ``cacheKey`` and ``userID``;
+/// the other backends in this package ignore them.
 ///
 /// An option that changes answers or routing,
 /// such as a provider's routing preferences,
@@ -49,7 +50,7 @@ public struct DecisionOptions: Hashable, Sendable {
     /// A key that groups requests which share a prompt prefix,
     /// so that a provider can reuse its cache for them.
     ///
-    /// No backend in this package reads this value yet.
+    /// ``OpenAIDecisionModel`` sends this value as `prompt_cache_key`.
     public var cacheKey: String?
 
     /// A stable identifier for the end user,
@@ -57,7 +58,7 @@ public struct DecisionOptions: Hashable, Sendable {
     ///
     /// Use a value that does not identify the person,
     /// such as a hash of an account identifier.
-    /// No backend in this package reads this value yet.
+    /// ``OpenAIDecisionModel`` sends this value as `safety_identifier`.
     public var userID: String?
 
     /// The custom options of each model type.

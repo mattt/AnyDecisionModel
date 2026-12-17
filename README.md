@@ -33,7 +33,7 @@ a probability for each option, and a confidence value.
 a probability for each level, and a confidence value.
 
 Decision models have no single API.
-The package supports two wire formats and two local methods.
+The package supports three wire formats and three local methods.
 
 **System One** is the wire format of TypeSafe's
 [System One API](https://docs.typesafe.ai/api):
@@ -55,6 +55,12 @@ The package does not send them.
 [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api).
 The [Gemini](#gemini) backend sends it,
 and is the only backend that reads images, audio, video, and documents.
+
+**OpenAI Decisions** is the format of OpenAI's
+[Decisions API](https://developers.openai.com/api/docs/guides/decisions):
+a `POST /v1/decisions` request with an `input`
+and an ordered list of `predicate` (yes-or-no), `choice`, and `score` questions.
+The [OpenAI](#openai) backend sends it.
 
 **Next-token scoring** runs a small language model on the device
 and reads each decision from the next-token probabilities of the allowed answers.
@@ -83,16 +89,13 @@ To try one, set the path and limits of the [System One](#system-one) backend.
 [NVIDIA Nemotron 3.5 Decision](#nvidia-nemotron-35-decision)
 shows a configuration for vLLM and SGLang.
 
-The package has no backend for two other interfaces:
-OpenAI's [Decisions API](https://developers.openai.com/api/reference/go/resources/decisions/index.md),
-which has its own format with `predicate`, `choice`, and `score` questions,
-and Google's on-device
+The package has no backend for Google's on-device
 [MediaPipe Decision Maker](https://developers.google.com/edge/mediapipe/solutions/decision/decision_maker).
 
 ## Requirements
 
 - Swift 6.2+
-- macOS 26+ / iOS 26+ / Linux (core library, Jev, Ollama, System One, and Gemini backends only)
+- macOS 26+ / iOS 26+ / Linux (core library, Jev, Ollama, System One, Gemini, and OpenAI backends only)
 - Ollama: Ollama v0.35.0 or later (v0.40.5 or later for cloud models)
 - MLX: Apple silicon and the Metal toolchain
   (`xcodebuild -downloadComponent MetalToolchain`)
@@ -112,7 +115,7 @@ dependencies: [
 Without traits, the package depends only on Apple's
 [swift-http-types](https://github.com/apple/swift-http-types),
 which `DecisionError` uses for HTTP responses,
-and provides the core types and the Jev, Ollama, System One, and Gemini backends.
+and provides the core types and the Jev, Ollama, System One, Gemini, and OpenAI backends.
 Enable the `MLX`, `CoreAI`, or `Llama` trait for the local backends:
 
 ```swift
@@ -132,6 +135,7 @@ which can be text, JSON, or a list of segments of text and attachments.
 Attachments are images, audio, video, and documents,
 from data or a URL, each with a MIME type.
 The Gemini backend reads attachments of every kind,
+the OpenAI backend reads images,
 and the System One backend can send images
 if you set its [image encoding](#images).
 The other backends throw `DecisionError.unsupportedState` for a state with attachments,
@@ -240,10 +244,13 @@ and its error's `questionIndex` is the question's position:
   fails with the kind `invalidResponse`.
 - An answer missing from a System One or Gemini response
   fails with the kind `invalidResponse`.
+  An OpenAI response with the wrong number of answers
+  throws `invalidResponse` for the whole request,
+  because its answers are matched to the questions by position.
   An answer for a question that the request didn't send is ignored.
 - An answer that can't be decoded, such as one of an unknown type like `box`,
   fails with the kind `decodingError`.
-- A `refusal` answer from a System One server fails with the kind `refusal`.
+- A `refusal` answer from a System One server or OpenAI fails with the kind `refusal`.
 - A Core AI prompt that returns no logits,
   or too few logits for the question's answer tokens,
   fails with the kind `invalidResponse`,
@@ -284,13 +291,14 @@ A question without one has its position as its identifier,
 as a decimal string such as `"0"`,
 and the identifiers in a batch must be unique,
 so an explicit `id` must not equal the position of a question without one.
-The built-in HTTP backends (System One, Jev, Ollama, and Gemini)
-key questions by position in their requests, not by identifier,
+The built-in HTTP backends (System One, Jev, Ollama, Gemini, and OpenAI)
+key or order questions by position in their requests, not by identifier,
 and the built-in local backends leave identifiers out of their prompts,
 so an identifier does not change an answer from a built-in backend.
 A [custom backend](#custom-backends) receives each question with its identifier.
 A score level can have a description;
-the built-in backends send it to the model as "label: description".
+the OpenAI backend sends it as the level's `description`,
+and the other built-in backends send it to the model as "label: description".
 
 Each case of `Question` and `Answer` holds a structure,
 such as `BinaryQuestion` or `Binary`,
@@ -434,7 +442,8 @@ let team = try await session.choice("Which team?", from: Department.self, option
 ```
 
 `cacheKey` and `userID` are hints that a backend can ignore without a change to an answer.
-No backend in this package reads them yet.
+The OpenAI backend sends them as `prompt_cache_key` and `safety_identifier`,
+and the other backends in this package ignore them.
 An option that changes answers or routing is specific to one type of model.
 Set it with the `options[custom:]` subscript, keyed by the model type.
 Only an executor of that type reads it,
@@ -1261,6 +1270,79 @@ Gemini counts the tokens of a PDF document as `image`.
 The dictionary is empty if the counts are missing, malformed, or negative.
 The model does not retry failed requests.
 
+### OpenAI
+
+`OpenAIDecisionModel` sends each batch to `POST /v1/decisions`
+on OpenAI's [Decisions API](https://developers.openai.com/api/docs/guides/decisions).
+The API key comes from `OPENAI_API_KEY`, or you can pass it to the initializer:
+
+```swift
+let model = OpenAIDecisionModel()
+let session = DecisionSession(model: model, state: .text(ticket))
+let urgent = try await session.probability(of: "Does this convey urgency?")
+```
+
+The model defaults to `gpt-6-luna`,
+which OpenAI documents as the only model for the Decisions API.
+The base URL includes the API version, as in AnyLanguageModel's `OpenAILanguageModel`,
+and defaults to `https://api.openai.com/v1/`.
+Failed requests with HTTP status 429, 503, or 529 are retried with the `retryPolicy`,
+which defaults to `RetryPolicy.default`.
+
+A request can have at most 400 questions,
+a choice must have 2 to 255 options,
+and a score must have 2 to 10 levels.
+The session checks these limits before it sends a request.
+OpenAI's `predicate` questions have no field for binary criteria,
+so the model rejects a binary question with `BinaryCriteria`
+with the kind `unsupportedQuestion`.
+Put the criteria in the instructions instead.
+A choice option is sent as a string `value` with its `description`,
+and a score level as a `label` with its `description`.
+The API also accepts Boolean option values;
+the model does not send them,
+and an answer with a Boolean value fails its decision with the kind `decodingError`.
+
+A text state is sent as the input string.
+A JSON object, or an array of JSON objects, is sent as an `input_json` part,
+and any other JSON value is sent as compact JSON text with sorted keys.
+To ask about images, pass a state of text and image segments:
+
+```swift
+let state = DecisionState.segments([
+    .text("A photo from a customer's damage claim:"),
+    .attachment(DecisionState.Attachment(imageData: jpeg, mimeType: "image/jpeg")),
+])
+var options = DecisionOptions()
+options[custom: OpenAIDecisionModel.self] = .init(imageDetail: .high)
+let session = DecisionSession(model: OpenAIDecisionModel(), state: state, options: options)
+let damaged = try await session.probability(of: "Is the item damaged?")
+```
+
+The model sends the segments in order as one user message,
+with adjacent text segments joined by a newline.
+Image data is sent as a data URL,
+and an image URL must use HTTP or HTTPS.
+The model rejects other attachment kinds,
+other URL schemes, and an image with no data before it sends a request.
+OpenAI documents no limit on the number of images, so only OpenAI checks it.
+`imageDetail` is `low`, `high`, `auto`, or `original`;
+without it, OpenAI uses `auto`.
+
+`DecisionOptions.cacheKey` is sent as `prompt_cache_key`, of at most 64 characters,
+and `userID` as `safety_identifier`, of at most 128 characters.
+Use `extraBody` in the custom options for other request fields,
+such as `prompt_cache_options`.
+It cannot set `model`, `input`, `questions`, `prompt_cache_key`, or `safety_identifier`.
+
+OpenAI's probabilities and confidence values are returned unchanged.
+A binary answer has no confidence value, so its `confidence` is `nil`.
+A `refusal` answer fails only its question's decision, with the kind `refusal`.
+`cached_tokens` is returned as `cachedInputTokenCount`,
+which OpenAI includes in `inputTokenCount`.
+Other usage fields, such as `total_tokens` and `cache_write_tokens`,
+are in the response's `metadata`.
+
 ### Custom backends
 
 To add a backend, conform a type to `DecisionModel`
@@ -1353,7 +1435,7 @@ This measures how concentrated the distribution is,
 not the probability that the answer is correct.
 The model can be confident and wrong,
 so measure the error rate on your own data before you choose a threshold.
-Jev, other System One servers, and Gemini compute confidence with their own formulas,
+Jev, other System One servers, Gemini, and OpenAI compute confidence with their own formulas,
 so do not compare confidence values between backends.
 A remote binary answer has a confidence of `nil` if the server sends none or sends `null`.
 A remote binary confidence outside -0.01 through 1.01, or one that isn't a number,
@@ -1365,8 +1447,11 @@ A low value means that the model wanted to reply with something else.
 
 ## Limitations
 
-- Wire compatibility with Jev, Ollama, and Gemini is tested against fixtures, not live services.
-  A live Gemini test runs when `GEMINI_API_KEY` is set.
+- Wire compatibility with Jev, Ollama, Gemini, and OpenAI is tested against fixtures, not live services.
+  A live Gemini test runs when `GEMINI_API_KEY` is set,
+  and a live OpenAI test runs when `OPENAI_API_KEY` is set.
+  The OpenAI fixtures are built from OpenAI's documented examples,
+  not from a recorded response.
 - Calibration was fitted on two tasks.
   Whether it transfers to other tasks is untested.
 - Do not rely on typed output alone to resist injected instructions.
