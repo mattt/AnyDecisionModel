@@ -1305,6 +1305,9 @@ and an answer with a Boolean value fails its decision with the kind `decodingErr
 
 A text state is sent as the input string.
 A JSON object, or an array of JSON objects, is sent as an `input_json` part.
+OpenAI documents limits for that part:
+32 levels of containers, 10,000 values, and 256 KiB of compact UTF-8 JSON.
+The model does not check them; OpenAI does.
 A JSON string is sent as its text, without JSON quotes,
 so `.json(.string("true"))` and `.json(.bool(true))` send the same input.
 Any other JSON value is sent as compact JSON text with sorted keys.
