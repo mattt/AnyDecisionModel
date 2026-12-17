@@ -14,7 +14,12 @@ import Foundation
 ///
 /// By default, the API key comes from the `OPENAI_API_KEY` environment variable.
 /// The key is sent only in the `Authorization` header
-/// and is never included in descriptions or errors.
+/// and is never included in the model's description.
+/// For a response with an error status,
+/// the transport replaces the key in the error's body and message,
+/// and the values of credential headers, such as `Authorization`, in the error's response.
+/// Other response headers are kept as they are,
+/// as ``DecisionError`` describes.
 ///
 /// ```swift
 /// let model = OpenAIDecisionModel()
