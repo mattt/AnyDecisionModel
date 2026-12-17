@@ -476,6 +476,10 @@ extension DecisionSession {
     /// Two failures are equal if their errors have the same
     /// ``DecisionError/kind``, ``DecisionError/message``, ``DecisionError/questionIndex``,
     /// ``DecisionError/reason``, ``DecisionError/response``, and ``DecisionError/body``.
+    /// Two responses are the same if they have the same status
+    /// and the same values for each header name, in the same order.
+    /// The order of headers with different names
+    /// and each header's indexing strategy are ignored.
     /// The comparison ignores ``DecisionError/underlyingError``,
     /// which can hold any error,
     /// but a message that includes the underlying error's text still differs.
@@ -539,7 +543,7 @@ extension DecisionSession {
             var message: String
             var questionIndex: Int?
             var reason: String?
-            var response: HTTPResponse?
+            var response: ResponseFields?
             var body: Data?
 
             init(_ error: DecisionError) {
@@ -547,8 +551,31 @@ extension DecisionSession {
                 message = error.message
                 questionIndex = error.questionIndex
                 reason = error.reason
-                response = error.response
+                response = error.response.map(ResponseFields.init)
                 body = error.body
+            }
+        }
+
+        /// The fields of an HTTP response that two failures compare.
+        ///
+        /// `HTTPResponse` compares and hashes its header fields in ways that disagree:
+        /// its equality ignores each field's indexing strategy at matching positions,
+        /// but its hash includes it,
+        /// and its equality of reordered fields compares whole fields.
+        /// This value holds the pseudo-header fields
+        /// and the bytes of each header value by name, in the order they appear,
+        /// so that the order of different names and the indexing strategy are ignored.
+        private struct ResponseFields: Hashable {
+            var pseudoHeaderFields: HTTPResponse.PseudoHeaderFields
+            var headerValues: [HTTPField.Name: [Data]]
+
+            init(_ response: HTTPResponse) {
+                pseudoHeaderFields = response.pseudoHeaderFields
+                var headerValues: [HTTPField.Name: [Data]] = [:]
+                for field in response.headerFields {
+                    headerValues[field.name, default: []].append(field.withUnsafeBytesOfValue { Data($0) })
+                }
+                self.headerValues = headerValues
             }
         }
 
@@ -599,6 +626,9 @@ extension DecisionSession {
         /// The remote backends keep each top-level field that they do not read,
         /// and put the usage fields that ``Usage`` does not hold
         /// in an object under the key `usage`.
+        /// A field is left out if its value can't decode as a ``JSONValue``,
+        /// such as a number outside the range of `Double`,
+        /// or an object or array that contains one.
         /// Local backends leave this empty.
         public var metadata: [String: JSONValue]
 
@@ -665,6 +695,8 @@ extension DecisionSession {
         /// ``MLXDecisionModel`` and ``MLXHeadDecisionModel``
         /// add the cached token counts of the decisions' diagnostics,
         /// and ``CoreAIDecisionModel`` adds the tokens that the engine reused for each prompt.
+        /// If the Core AI engine returns no logits for a prompt,
+        /// this count and ``inputTokenCount`` are `nil`.
         /// ``LlamaDecisionModel``, which has no prefix cache, reports 0.
         ///
         /// An ``MLXDecisionModel`` with a Nemotron Decision checkpoint depends on its layout.

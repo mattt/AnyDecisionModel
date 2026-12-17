@@ -215,6 +215,85 @@ struct DecisionResponseTests {
         #expect(Set(changed + [original]).count == changed.count + 1)
     }
 
+    /// Returns a failed decision whose error has an HTTP response with the given header fields.
+    private func failed(headers: [HTTPField]) -> DecisionSession.Decision {
+        DecisionSession.Decision(
+            .failure(
+                DecisionError(
+                    kind: .httpError,
+                    message: "Failed.",
+                    response: HTTPResponse(status: .badGateway, headerFields: HTTPFields(headers))
+                )
+            )
+        )
+    }
+
+    /// Returns a response with one decision.
+    private func response(_ decision: DecisionSession.Decision) -> DecisionSession.Response {
+        DecisionSession.Response(modelID: "m", decisions: [decision])
+    }
+
+    /// Three decisions whose errors differ only in the order of two headers
+    /// and in the indexing strategy of `Content-Type`.
+    ///
+    /// With swift-http-types 1.8.0, `HTTPResponse` finds A equal to B and B equal to C,
+    /// but not A equal to C, and gives A and B different hashes.
+    private var headerVariants: (a: DecisionSession.Decision, b: DecisionSession.Decision, c: DecisionSession.Decision)
+    {
+        let contentType = HTTPField(name: .contentType, value: "text/plain")
+        var avoidedContentType = contentType
+        avoidedContentType.indexingStrategy = .avoid
+        let contentLength = HTTPField(name: .contentLength, value: "3")
+        return (
+            failed(headers: [contentType, contentLength]),
+            failed(headers: [avoidedContentType, contentLength]),
+            failed(headers: [contentLength, avoidedContentType])
+        )
+    }
+
+    @Test func headerOrderAndIndexingStrategyDoNotChangeDecisionEquality() {
+        let (a, b, c) = headerVariants
+        #expect(a == b)
+        #expect(b == c)
+        #expect(a == c)
+        #expect(a.hashValue == b.hashValue)
+        #expect(b.hashValue == c.hashValue)
+        #expect(Set([a, b, c]).count == 1)
+    }
+
+    @Test func headerOrderAndIndexingStrategyDoNotChangeResponseEquality() {
+        let (a, b, c) = headerVariants
+        let (ra, rb, rc) = (response(a), response(b), response(c))
+        #expect(ra == rb)
+        #expect(rb == rc)
+        #expect(ra == rc)
+        #expect(ra.hashValue == rb.hashValue)
+        #expect(rb.hashValue == rc.hashValue)
+        #expect(Set([ra, rb, rc]).count == 1)
+    }
+
+    @Test func reorderedHeadersAloneGiveEqualValues() {
+        let contentType = HTTPField(name: .contentType, value: "text/plain")
+        let contentLength = HTTPField(name: .contentLength, value: "3")
+        let first = failed(headers: [contentType, contentLength])
+        let second = failed(headers: [contentLength, contentType])
+        #expect(first == second)
+        #expect(first.hashValue == second.hashValue)
+        #expect(response(first) == response(second))
+        #expect(response(first).hashValue == response(second).hashValue)
+    }
+
+    @Test func headerValuesKeepTheirOrderWithinAName() {
+        let first = HTTPField(name: .setCookie, value: "a=1")
+        let second = HTTPField(name: .setCookie, value: "b=2")
+        #expect(failed(headers: [first, second]) != failed(headers: [second, first]))
+        #expect(failed(headers: [first]) != failed(headers: [first, second]))
+        #expect(
+            failed(headers: [HTTPField(name: .contentType, value: "text/plain")])
+                != failed(headers: [HTTPField(name: .contentType, value: "text/html")])
+        )
+    }
+
     @Test func decisionsCompareIdentifiersResultsAndDiagnostics() {
         let answer = DecisionSession.Decision(.success(.binary(Binary(probability: 0.5))))
         var other = answer
