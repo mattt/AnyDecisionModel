@@ -843,8 +843,12 @@ import Foundation
             return DecisionSession.Response(
                 modelID: model.modelID,
                 answers: answers,
-                usage: DecisionSession.Usage(inputTokenCount: inputTokenCount, outputTokenCount: 0),
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                usage: DecisionSession.Usage(
+                    inputTokenCount: inputTokenCount,
+                    outputTokenCount: 0,
+                    cachedInputTokenCount: diagnostics.reduce(0) { $0 + ($1.cachedTokenCount ?? 0) }
+                )
             )
         }
 

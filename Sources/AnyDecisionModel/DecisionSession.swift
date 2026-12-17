@@ -106,10 +106,15 @@ public final class DecisionSession: Sendable {
     /// The session checks the batch against the model's ``DecisionModel/capabilities``
     /// before it asks the model to do any work.
     ///
+    /// A problem that belongs to one question,
+    /// such as a refusal or a malformed answer,
+    /// fails only that question's ``Decision``.
+    ///
     /// - Parameter questions: The questions.
-    /// - Returns: A response with one answer for each question, in the order of the questions.
+    /// - Returns: A response with one decision for each question, in the order of the questions.
     /// - Throws: ``DecisionError`` if a question is invalid, the batch exceeds a limit,
-    ///   or the backend fails,
+    ///   the backend fails,
+    ///   or the response does not have one decision for each question,
     ///   or `CancellationError` if the task is cancelled.
     ///   A remote backend throws the URL session's `URLError`
     ///   for a request that fails on the way or is cancelled while it is sent.
@@ -123,15 +128,20 @@ public final class DecisionSession: Sendable {
     /// The session checks the batch against the model's ``DecisionModel/capabilities``
     /// before it asks the model to do any work.
     ///
+    /// A problem that belongs to one question,
+    /// such as a refusal or a malformed answer,
+    /// fails only that question's ``Decision``.
+    ///
     /// - Parameters:
     ///   - questions: The questions.
     ///   - options: The options for this request.
     ///     They replace the session's ``options``; the two are not merged.
-    /// - Returns: A response with one answer for each question, in the order of the questions.
+    /// - Returns: A response with one decision for each question, in the order of the questions.
     ///   Each choice answer lists its outcomes in the order of the question's options,
     ///   and each score answer holds the question's levels.
     /// - Throws: ``DecisionError`` if a question is invalid, the batch exceeds a limit,
-    ///   or the backend fails,
+    ///   the backend fails,
+    ///   or the response does not have one decision for each question,
     ///   or `CancellationError` if the task is cancelled.
     ///   A remote backend throws the URL session's `URLError`
     ///   for a request that fails on the way or is cancelled while it is sent.
@@ -140,13 +150,12 @@ public final class DecisionSession: Sendable {
     public func decide(_ questions: [Question], options: DecisionOptions) async throws -> Response {
         try validate(questions)
         guard !questions.isEmpty else {
-            return Response(modelID: model.modelID, answers: [])
+            return Response(modelID: model.modelID, decisions: [])
         }
         try Task.checkCancellation()
         let request = DecisionRequest(state: state, questions: questions, options: options)
         var response = try await executor.decide(request)
-        try response.validate(against: questions)
-        response.answers = zip(questions, response.answers).map { $1.completed(for: $0) }
+        try response.complete(for: questions)
         return response
     }
 
@@ -154,7 +163,8 @@ public final class DecisionSession: Sendable {
     ///
     /// - Parameter question: The question.
     /// - Returns: The answer.
-    /// - Throws: ``DecisionError`` if the question is invalid or the backend fails,
+    /// - Throws: ``DecisionError`` if the question is invalid, the backend fails,
+    ///   or the question's decision fails, for example with a refusal,
     ///   or `CancellationError` if the task is cancelled.
     ///   A remote backend throws the URL session's `URLError`
     ///   for a request that fails on the way or is cancelled while it is sent.
@@ -169,13 +179,14 @@ public final class DecisionSession: Sendable {
     ///   - options: The options for this request.
     ///     They replace the session's ``options``; the two are not merged.
     /// - Returns: The answer.
-    /// - Throws: ``DecisionError`` if the question is invalid or the backend fails,
+    /// - Throws: ``DecisionError`` if the question is invalid, the backend fails,
+    ///   or the question's decision fails, for example with a refusal,
     ///   or `CancellationError` if the task is cancelled.
     ///   A remote backend throws the URL session's `URLError`
     ///   for a request that fails on the way or is cancelled while it is sent.
     @_disfavoredOverload
     public func decide(_ question: Question, options: DecisionOptions) async throws -> Answer {
-        try await decide([question], options: options).answers[0]
+        try await decide([question], options: options).decisions[0].answer
     }
 
     /// Returns the probability that the answer to a yes-or-no question is "yes",
@@ -452,45 +463,161 @@ public final class DecisionSession: Sendable {
 }
 
 extension DecisionSession {
+    /// The result of one question in a batch:
+    /// an answer, or the error that belongs to that question.
+    ///
+    /// A backend creates a decision for each question, in the order of the questions.
+    /// The session then checks each answer against its question,
+    /// sets ``id``,
+    /// and sets the ``DecisionError/questionIndex`` of a failed decision's error.
+    ///
+    /// ```swift
+    /// let response = try await session.decide(questions)
+    /// for decision in response.decisions {
+    ///     switch decision.result {
+    ///     case .success(let answer): print(decision.id, answer)
+    ///     case .failure(let error): print(decision.id, error.kind)
+    ///     }
+    /// }
+    /// ```
+    public struct Decision: Sendable, Identifiable {
+        /// The identifier of the question:
+        /// the question's own identifier,
+        /// or its position in the batch as a decimal string, such as `"0"`.
+        ///
+        /// The session sets this value.
+        /// A decision that a backend creates has an empty identifier until then.
+        public var id: String
+
+        /// The answer, or the error that belongs to this question,
+        /// such as a refusal or a malformed answer.
+        public var result: Result<Answer, DecisionError>
+
+        /// Local diagnostics for the answer,
+        /// or `nil` if the backend reports none.
+        public var diagnostics: Diagnostics?
+
+        /// Creates a decision.
+        ///
+        /// - Parameters:
+        ///   - result: The answer, or the error that belongs to the question.
+        ///   - diagnostics: Local diagnostics for the answer, if the backend reports any.
+        public init(_ result: Result<Answer, DecisionError>, diagnostics: Diagnostics? = nil) {
+            self.id = ""
+            self.result = result
+            self.diagnostics = diagnostics
+        }
+
+        /// The answer.
+        ///
+        /// - Throws: The decision's ``DecisionError`` if the question failed.
+        public var answer: Answer {
+            get throws { try result.get() }
+        }
+    }
+
     /// The result of a batch of decision questions.
-    public struct Response: Hashable, Sendable {
+    ///
+    /// A response holds one ``Decision`` for each question, in the order of the questions.
+    /// A problem that belongs to one question,
+    /// such as a refusal or a malformed answer,
+    /// fails only that question's decision.
+    /// A problem with the whole request throws from `decide(_:)`.
+    ///
+    /// ```swift
+    /// let response = try await session.decide(questions)
+    /// let first = try response.decisions[0].answer  // Throws the first question's error.
+    /// let all = try response.answers()               // Throws the first error in the batch.
+    /// let team = response[id: "team"]
+    /// ```
+    ///
+    /// The response is not `Equatable`,
+    /// because ``DecisionError`` is not.
+    public struct Response: Sendable {
         /// The identifier of the model that answered.
         public var modelID: String
 
-        /// The answers, in the order of the questions.
-        public var answers: [Answer]
+        /// One decision for each question, in the order of the questions.
+        public var decisions: [Decision]
 
         /// Token usage for the request.
         public var usage: Usage
 
-        /// Local diagnostics for each answer, in the order of the questions.
+        /// Fields of the provider's response that have no typed property, keyed by their wire names.
         ///
-        /// Remote backends leave this empty.
-        public var diagnostics: [Diagnostics]
+        /// The remote backends keep each top-level field that they do not read,
+        /// and put the usage fields that ``Usage`` does not hold
+        /// in an object under the key `usage`.
+        /// Local backends leave this empty.
+        public var metadata: [String: JSONValue]
 
         /// Creates a response.
+        ///
+        /// - Parameters:
+        ///   - modelID: The identifier of the model that answered.
+        ///   - decisions: One decision for each question, in the order of the questions.
+        ///   - usage: Token usage for the request.
+        ///   - metadata: Fields of the provider's response that have no typed property.
         public init(
             modelID: String,
-            answers: [Answer],
+            decisions: [Decision],
             usage: Usage = Usage(),
-            diagnostics: [Diagnostics] = []
+            metadata: [String: JSONValue] = [:]
         ) {
             self.modelID = modelID
-            self.answers = answers
+            self.decisions = decisions
             self.usage = usage
-            self.diagnostics = diagnostics
+            self.metadata = metadata
+        }
+
+        /// Returns the answers, in the order of the questions.
+        ///
+        /// - Throws: The error of the first decision that failed.
+        public func answers() throws -> [Answer] {
+            try decisions.map { try $0.answer }
+        }
+
+        /// Returns the decision for the question with an identifier,
+        /// or `nil` if no question has it.
+        ///
+        /// A question without its own identifier has its position, as a decimal string,
+        /// as its identifier.
+        ///
+        /// - Parameter id: The identifier of the question.
+        public subscript(id id: String) -> Decision? {
+            decisions.first { $0.id == id }
         }
     }
 
     /// Token usage for a decision request.
+    ///
+    /// A count is `nil` if the backend does not report it,
+    /// so that a missing count is never mistaken for zero.
     public struct Usage: Hashable, Sendable {
-        /// The number of input tokens that the backend counted.
+        /// The number of input tokens that the backend counted,
+        /// or `nil` if the backend did not report it.
         ///
         /// Local models count every prompt token, including tokens reused from a cache.
-        public var inputTokenCount: Int
+        public var inputTokenCount: Int?
 
-        /// The number of output tokens. Decisions generate no text, so this is usually 0.
-        public var outputTokenCount: Int
+        /// The number of output tokens,
+        /// or `nil` if the backend did not report it.
+        ///
+        /// Decisions generate no text, so this is usually 0.
+        public var outputTokenCount: Int?
+
+        /// The number of input tokens that the backend read from a cache,
+        /// or `nil` if the backend did not report it.
+        ///
+        /// These tokens are included in ``inputTokenCount``.
+        /// ``SystemOneDecisionModel`` reads this count from `cached_tokens`.
+        /// ``MLXDecisionModel``, ``MLXHeadDecisionModel``, and ``CoreAIDecisionModel``
+        /// add the cached token counts of the decisions' diagnostics,
+        /// and ``LlamaDecisionModel``, which has no prefix cache, reports 0.
+        /// An ``MLXDecisionModel`` with a Nemotron Decision checkpoint reports `nil`,
+        /// because its ``inputTokenCount`` counts the shared state once,
+        /// while each decision's diagnostics count the state as cached.
+        public var cachedInputTokenCount: Int?
 
         /// The number of input tokens for each modality,
         /// keyed by the modality string that the backend sends,
@@ -504,7 +631,11 @@ extension DecisionSession {
         public var inputTokenCountsByModality: [String: Int] = [:]
 
         /// Creates a usage record.
-        public init(inputTokenCount: Int = 0, outputTokenCount: Int = 0) {
+        ///
+        /// - Parameters:
+        ///   - inputTokenCount: The number of input tokens, or `nil` if not reported.
+        ///   - outputTokenCount: The number of output tokens, or `nil` if not reported.
+        public init(inputTokenCount: Int? = nil, outputTokenCount: Int? = nil) {
             self.inputTokenCount = inputTokenCount
             self.outputTokenCount = outputTokenCount
         }
@@ -512,22 +643,45 @@ extension DecisionSession {
         /// Creates a usage record with input token counts by modality.
         ///
         /// - Parameters:
-        ///   - inputTokenCount: The number of input tokens.
-        ///   - outputTokenCount: The number of output tokens.
+        ///   - inputTokenCount: The number of input tokens, or `nil` if not reported.
+        ///   - outputTokenCount: The number of output tokens, or `nil` if not reported.
         ///   - inputTokenCountsByModality: The number of input tokens for each modality.
         @_disfavoredOverload
         public init(
-            inputTokenCount: Int = 0,
-            outputTokenCount: Int = 0,
+            inputTokenCount: Int? = nil,
+            outputTokenCount: Int? = nil,
             inputTokenCountsByModality: [String: Int] = [:]
         ) {
             self.inputTokenCount = inputTokenCount
             self.outputTokenCount = outputTokenCount
             self.inputTokenCountsByModality = inputTokenCountsByModality
         }
+
+        /// Creates a usage record with a cached input token count.
+        ///
+        /// - Parameters:
+        ///   - inputTokenCount: The number of input tokens, or `nil` if not reported.
+        ///   - outputTokenCount: The number of output tokens, or `nil` if not reported.
+        ///   - cachedInputTokenCount: The number of input tokens read from a cache,
+        ///     or `nil` if not reported.
+        ///   - inputTokenCountsByModality: The number of input tokens for each modality.
+        @_disfavoredOverload
+        public init(
+            inputTokenCount: Int? = nil,
+            outputTokenCount: Int? = nil,
+            cachedInputTokenCount: Int?,
+            inputTokenCountsByModality: [String: Int] = [:]
+        ) {
+            self.inputTokenCount = inputTokenCount
+            self.outputTokenCount = outputTokenCount
+            self.cachedInputTokenCount = cachedInputTokenCount
+            self.inputTokenCountsByModality = inputTokenCountsByModality
+        }
     }
 
     /// Local diagnostics for one answer.
+    ///
+    /// Each field is `nil` if the backend does not report it.
     public struct Diagnostics: Hashable, Sendable {
         /// The share of next-token probability that falls on the allowed answer tokens,
         /// before normalization.
@@ -535,16 +689,17 @@ extension DecisionSession {
         /// A low value means that the model wanted to reply with something else.
         /// It is not a confidence value
         /// and not the probability that the answer is correct.
-        public var allowedAnswerMass: Double
+        /// ``SystemOneDecisionModel`` reads this value from an answer's `label_mass`.
+        public var allowedAnswerMass: Double?
 
         /// The number of prompt tokens read from the session's prefix cache.
         ///
         /// For Core AI models, this is the number of tokens that the engine reused from its cache,
         /// which can include tokens that the prompt shares with the previous prompt after the prefix.
-        public var cachedTokenCount: Int
+        public var cachedTokenCount: Int?
 
         /// The number of prompt tokens evaluated for this answer.
-        public var evaluatedTokenCount: Int
+        public var evaluatedTokenCount: Int?
 
         /// The duration attributed to this answer.
         ///
@@ -562,9 +717,7 @@ extension DecisionSession {
         /// plus the time that the engine reports for evaluating them.
         /// It excludes model loading, filling the session's prefix cache,
         /// and time spent waiting while the shared engine evaluates prompts for other sessions.
-        ///
-        /// The value is zero if no duration was recorded.
-        public var duration: Duration
+        public var duration: Duration?
 
         /// Creates diagnostics for one answer.
         ///
@@ -572,12 +725,12 @@ extension DecisionSession {
         ///   - allowedAnswerMass: The probability mass of the allowed answer tokens.
         ///   - cachedTokenCount: The number of prompt tokens read from the prefix cache.
         ///   - evaluatedTokenCount: The number of prompt tokens evaluated for this answer.
-        ///   - duration: The duration attributed to this answer, or zero if not recorded.
+        ///   - duration: The duration attributed to this answer.
         public init(
-            allowedAnswerMass: Double,
-            cachedTokenCount: Int,
-            evaluatedTokenCount: Int,
-            duration: Duration = .zero
+            allowedAnswerMass: Double? = nil,
+            cachedTokenCount: Int? = nil,
+            evaluatedTokenCount: Int? = nil,
+            duration: Duration? = nil
         ) {
             self.allowedAnswerMass = allowedAnswerMass
             self.cachedTokenCount = cachedTokenCount
@@ -587,31 +740,71 @@ extension DecisionSession {
     }
 }
 
+extension DecisionSession.Response {
+    /// Creates the response of a local backend, in which every answer succeeds.
+    ///
+    /// - Parameters:
+    ///   - modelID: The identifier of the model that answered.
+    ///   - answers: The answers, in the order of the questions.
+    ///   - diagnostics: The diagnostics for each answer, in the order of the questions.
+    ///   - usage: Token usage for the request.
+    init(
+        modelID: String,
+        answers: [Answer],
+        diagnostics: [DecisionSession.Diagnostics],
+        usage: DecisionSession.Usage
+    ) {
+        precondition(answers.count == diagnostics.count, "Each answer needs its diagnostics.")
+        self.init(
+            modelID: modelID,
+            decisions: zip(answers, diagnostics).map { DecisionSession.Decision(.success($0), diagnostics: $1) },
+            usage: usage
+        )
+    }
+}
+
 // MARK: - Validation
 
 extension DecisionSession.Response {
-    /// Checks that the response answers every question with a well-formed answer.
+    /// Checks the response against the questions and completes each decision.
     ///
+    /// The response must have one decision for each question;
+    /// otherwise the whole request fails.
+    /// Each successful answer is then checked against its question.
+    /// An answer of the wrong kind, with a value out of range, or with options that don't match
+    /// fails only its decision, with ``DecisionError/invalidResponse(_:)``.
     /// A choice or score distribution can sum to a value near 1
     /// that a rounding of each probability explains;
     /// ``Answer/totalTolerance(count:)`` describes the rule.
-    /// The response keeps those probabilities unchanged.
+    ///
+    /// Each answer that passes lists its choice outcomes in the order of the question's options
+    /// and holds the question's score levels.
+    /// Each decision gets its question's identifier,
+    /// and each failed decision's error gets the question's position as its ``DecisionError/questionIndex``.
     ///
     /// - Parameter questions: The questions that the request asked.
-    /// - Throws: ``DecisionError/invalidResponse(_:)`` for the first problem found.
-    func validate(against questions: [Question]) throws {
-        guard answers.count == questions.count else {
+    /// - Throws: ``DecisionError/invalidResponse(_:)`` if the number of decisions is wrong.
+    mutating func complete(for questions: [Question]) throws {
+        guard decisions.count == questions.count else {
             throw DecisionError.invalidResponse(
-                "Expected \(questions.count) answers, got \(answers.count)."
+                "Expected \(questions.count) decisions, got \(decisions.count)."
             )
         }
-        guard diagnostics.isEmpty || diagnostics.count == answers.count else {
-            throw DecisionError.invalidResponse(
-                "Expected \(answers.count) diagnostics, got \(diagnostics.count)."
-            )
-        }
-        for (index, (question, answer)) in zip(questions, answers).enumerated() {
-            try answer.validate(for: question, index: index)
+        for (index, question) in questions.enumerated() {
+            var decision = decisions[index]
+            decision.id = question.id ?? String(index)
+            switch decision.result {
+            case .success(let answer):
+                do {
+                    try answer.validate(for: question, index: index)
+                    decision.result = .success(answer.completed(for: question))
+                } catch let error as DecisionError {
+                    decision.result = .failure(error)
+                }
+            case .failure(let error):
+                decision.result = .failure(error.withQuestionIndex(index))
+            }
+            decisions[index] = decision
         }
     }
 }

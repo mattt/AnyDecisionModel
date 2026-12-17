@@ -414,6 +414,22 @@ extension DecisionError {
         DecisionError(kind: .invalidResponse, message: "Invalid response: \(detail)", questionIndex: questionIndex)
     }
 
+    /// Returns the error with a question's position as its ``questionIndex``.
+    ///
+    /// - Parameter index: The position of the question in its batch.
+    func withQuestionIndex(_ index: Int) -> DecisionError {
+        guard questionIndex != index else { return self }
+        return DecisionError(
+            kind: kind,
+            message: message,
+            questionIndex: index,
+            reason: reason,
+            response: response,
+            body: body,
+            underlyingError: underlyingError
+        )
+    }
+
     /// Returns an error for a model that could not be loaded or used.
     ///
     /// - Parameter detail: A description of the problem.

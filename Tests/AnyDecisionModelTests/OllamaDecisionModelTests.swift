@@ -64,10 +64,10 @@ struct OllamaDecisionModelTests {
         #expect(response.usage.inputTokenCount == 174)
         #expect(response.usage.outputTokenCount == 1)
         #expect(
-            response.answers[0]
+            try response.answers()[0]
                 == .choice(Choice("bug", ["billing": 0.0125, "bug": 0.9781, "account": 0.0094], confidence: 0.8906))
         )
-        #expect(response.answers[1] == .binary(Binary(probability: 0.959)))
+        #expect(try response.answers()[1] == .binary(Binary(probability: 0.959)))
 
         let recorded = try #require(host.recorded.first)
         #expect(recorded.headers["Authorization"] == nil)
@@ -105,7 +105,7 @@ struct OllamaDecisionModelTests {
         ])
 
         #expect(
-            response.answers[0]
+            try response.answers()[0]
                 == .score(
                     Score(
                         value: 0.8308,
@@ -204,7 +204,7 @@ struct OllamaDecisionModelTests {
         ])
 
         #expect(
-            response.answers == [
+            try response.answers() == [
                 .score(
                     Score(
                         value: 1.12,

@@ -38,11 +38,7 @@ enum DistributionKind: String, CaseIterable, Sendable, CustomTestStringConvertib
 
     /// Validates the probabilities as the only answer to a question of this kind.
     func validate(_ probabilities: [Double], confidence: Double = 0.5) throws {
-        let response = DecisionSession.Response(
-            modelID: "m",
-            answers: [answer(probabilities, confidence: confidence)]
-        )
-        try response.validate(against: [question(count: probabilities.count)])
+        try answer(probabilities, confidence: confidence).validate(for: question(count: probabilities.count), index: 0)
     }
 }
 
@@ -139,7 +135,7 @@ struct ProbabilityTotalTests {
     @Test func acceptsRoundedScoreExample() throws {
         let answer = Answer.score(Score(value: 1.12, probabilities: [0.03, 0.83, 0.15], confidence: 0.6))
         let question = Question.score(instructions: "How urgent?", levels: ["Low", "Medium", "High"])
-        try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
+        try answer.validate(for: question, index: 0)
     }
 
     @Test func acceptsRoundedChoiceExample() throws {
@@ -148,7 +144,7 @@ struct ProbabilityTotalTests {
             instructions: "Which label?",
             options: [ChoiceOption("billing"), ChoiceOption("bug"), ChoiceOption("account")]
         )
-        try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
+        try answer.validate(for: question, index: 0)
     }
 
     // MARK: Rounded distributions
@@ -332,7 +328,7 @@ struct ProbabilityTotalTests {
                     questionIndex: 0
                 )
             ) {
-                try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
+                try answer.validate(for: question, index: 0)
             }
         }
     }
@@ -342,7 +338,7 @@ struct ProbabilityTotalTests {
         for probabilities in [[0.17, 0.83], [0.03, 0.83, 0.1, 0.05]] {
             let answer = Answer.score(Score(value: 1, probabilities: probabilities, confidence: 0.5))
             #expect(throws: DecisionError.self) {
-                try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
+                try answer.validate(for: question, index: 0)
             }
         }
     }
@@ -352,16 +348,14 @@ struct ProbabilityTotalTests {
     @Test(arguments: [0, 1, 0.5, -0.005, 1.005, -0.01, 1.01])
     func acceptsBinaryProbability(probability: Double) throws {
         let question = Question.binary(instructions: "Yes?")
-        try DecisionSession.Response(modelID: "m", answers: [.binary(Binary(probability: probability))])
-            .validate(against: [question])
+        try Answer.binary(Binary(probability: probability)).validate(for: question, index: 0)
     }
 
     @Test(arguments: [-0.02, 1.02, 1.5, .nan, .infinity, -.infinity])
     func rejectsBinaryProbability(probability: Double) {
         let question = Question.binary(instructions: "Yes?")
         #expect(throws: DecisionError.self) {
-            try DecisionSession.Response(modelID: "m", answers: [.binary(Binary(probability: probability))])
-                .validate(against: [question])
+            try Answer.binary(Binary(probability: probability)).validate(for: question, index: 0)
         }
     }
 
@@ -379,7 +373,7 @@ struct ProbabilityTotalTests {
         let question = DistributionKind.score.question(count: 3)
         func validate(_ value: Double) throws {
             let answer = Answer.score(Score(value: value, probabilities: [0.25, 0.5, 0.25], confidence: 0.5))
-            try DecisionSession.Response(modelID: "m", answers: [answer]).validate(against: [question])
+            try answer.validate(for: question, index: 0)
         }
         try validate(-0.01)
         try validate(2.01)

@@ -31,7 +31,7 @@ struct FixedDecisionModel: DecisionModel {
                 let p = Calibration.identity.probabilities(logMasses: model.logMasses(question), binary: binary)
                 return TokenScoring.answer(for: question, probabilities: p)
             }
-            return DecisionSession.Response(modelID: "fixed", answers: answers)
+            return DecisionSession.Response(modelID: "fixed", decisions: answers.map { .init(.success($0)) })
         }
     }
 }
@@ -144,7 +144,7 @@ struct DecisionSessionTests {
 
         // Questions without identifiers never conflict.
         let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "A?")])
-        #expect(response.answers.count == 2)
+        #expect(try response.answers().count == 2)
     }
 
     /// A question without an identifier has its position as its identifier,
@@ -212,10 +212,10 @@ struct DecisionSessionTests {
         ]
         let response = try await session.decide(questions)
         #expect(model.calls.withLock { $0 } == [questions])
-        #expect(response.answers.count == 3)
-        guard case .score = response.answers[0],
-            case .binary(let binary) = response.answers[1],
-            case .choice(let choice) = response.answers[2]
+        #expect(try response.answers().count == 3)
+        guard case .score = try response.answers()[0],
+            case .binary(let binary) = try response.answers()[1],
+            case .choice(let choice) = try response.answers()[2]
         else {
             Issue.record("Expected score, binary, and choice answers, in that order.")
             return
@@ -327,7 +327,7 @@ struct DecisionSessionTests {
     @Test func emptyBatchReturnsEmptyResponse() async throws {
         let session = DecisionSession(model: model, state: "ticket")
         let response = try await session.decide([])
-        #expect(response.answers.isEmpty)
+        #expect(try response.answers().isEmpty)
         #expect(response.modelID == "fixed")
     }
 
@@ -342,6 +342,10 @@ struct DecisionSessionTests {
     }
 }
 
+/// Tests of the session's checks of a response,
+/// which apply the last rows of the validation table in the 1.0 design:
+/// a wrong number of decisions fails the request,
+/// and an answer of the wrong kind or with values out of range fails only its decision.
 @Suite("Response validation")
 struct ResponseValidationTests {
     let questions: [Question] = [
@@ -351,7 +355,25 @@ struct ResponseValidationTests {
     ]
 
     func response(_ answers: [Answer]) -> DecisionSession.Response {
-        DecisionSession.Response(modelID: "m", answers: answers)
+        DecisionSession.Response(modelID: "m", decisions: answers.map { .init(.success($0)) })
+    }
+
+    /// Completes a response for the questions and returns its decisions.
+    func decisions(_ answers: [Answer]) throws -> [DecisionSession.Decision] {
+        var response = response(answers)
+        try response.complete(for: questions)
+        return response.decisions
+    }
+
+    /// Returns the error of each failed decision, keyed by the question's position.
+    func failures(_ answers: [Answer]) throws -> [Int: DecisionError] {
+        var failures: [Int: DecisionError] = [:]
+        for (index, decision) in try decisions(answers).enumerated() {
+            if case .failure(let error) = decision.result {
+                failures[index] = error
+            }
+        }
+        return failures
     }
 
     var validAnswers: [Answer] {
@@ -363,74 +385,99 @@ struct ResponseValidationTests {
     }
 
     @Test func acceptsValidResponse() throws {
-        try response(validAnswers).validate(against: questions)
+        let decisions = try decisions(validAnswers)
+        #expect(decisions.map(\.id) == ["0", "1", "2"])
+        #expect(try decisions.map { try $0.answer }.count == 3)
     }
 
-    @Test func rejectsMissingAnswer() {
+    @Test func rejectsMissingDecision() {
         var answers = validAnswers
         answers.removeLast()
-        expectDecisionError(DecisionError.invalidResponse("Expected 3 answers, got 2.")) {
-            try response(answers).validate(against: questions)
+        expectDecisionError(DecisionError.invalidResponse("Expected 3 decisions, got 2.")) {
+            try decisions(answers)
         }
     }
 
-    @Test func rejectsDiagnosticsThatDoNotMatchAnswers() {
-        var response = response(validAnswers)
-        response.diagnostics = [
-            DecisionSession.Diagnostics(allowedAnswerMass: 1, cachedTokenCount: 0, evaluatedTokenCount: 1)
-        ]
-        expectDecisionError(DecisionError.invalidResponse("Expected 3 diagnostics, got 1.")) {
-            try response.validate(against: questions)
+    @Test func rejectsExtraDecision() {
+        expectDecisionError(DecisionError.invalidResponse("Expected 3 decisions, got 4.")) {
+            try decisions(validAnswers + [validAnswers[0]])
         }
     }
 
-    @Test func rejectsWrongAnswerType() {
+    @Test func wrongAnswerKindFailsOnlyItsDecision() throws {
         var answers = validAnswers
         answers[0] = answers[2]
-        expectDecisionError(
-            DecisionError.invalidResponse("Question at index 0: Expected a binary answer.", questionIndex: 0)
-        ) {
-            try response(answers).validate(against: questions)
-        }
+        let failures = try failures(answers)
+        #expect(Array(failures.keys) == [0])
+        #expect(
+            failures[0].map {
+                isDecisionError(
+                    $0,
+                    like: .invalidResponse("Question at index 0: Expected a binary answer.", questionIndex: 0)
+                )
+            } == true
+        )
     }
 
-    @Test func reportsTheIndexOfALaterQuestion() {
+    @Test func reportsTheIndexOfALaterQuestion() throws {
         var answers = validAnswers
         answers[2] = answers[0]
-        expectDecisionError(
-            DecisionError.invalidResponse("Question at index 2: Expected a score answer.", questionIndex: 2)
-        ) {
-            try response(answers).validate(against: questions)
+        let failures = try failures(answers)
+        #expect(Array(failures.keys) == [2])
+        #expect(
+            failures[2].map {
+                isDecisionError(
+                    $0,
+                    like: .invalidResponse("Question at index 2: Expected a score answer.", questionIndex: 2)
+                )
+            } == true
+        )
+    }
+
+    @Test(arguments: [
+        (1, Answer.choice(Choice("legal", ["billing": 0.7, "sales": 0.3], confidence: 0))),
+        (1, .choice(Choice("billing", ["billing": 1], confidence: 1))),
+        (2, .score(Score(value: 0.5, probabilities: [0.6, 0.6], confidence: 0))),
+        (0, .binary(Binary(probability: 1.5))),
+        (0, .binary(Binary(probability: 0.5, confidence: 1.5))),
+        (2, .score(Score(value: 1, probabilities: [0.2, 0.3, 0.5], confidence: 0))),
+        (2, .score(Score(value: 3, probabilities: [0.5, 0.5], confidence: 0))),
+    ])
+    func valueOutOfRangeOrMismatchedOptionsFailsOnlyItsDecision(index: Int, answer: Answer) throws {
+        var answers = validAnswers
+        answers[index] = answer
+        let failures = try failures(answers)
+        #expect(Array(failures.keys) == [index])
+        #expect(failures[index]?.kind == .invalidResponse)
+        #expect(failures[index]?.questionIndex == index)
+    }
+
+    @Test func completesOnlyTheAnswersThatPass() throws {
+        var answers = validAnswers
+        answers[0] = .binary(Binary(probability: 2))
+        answers[1] = .choice(Choice("sales", ["sales": 0.3, "billing": 0.7], confidence: 0.1))
+        let decisions = try decisions(answers)
+        #expect(
+            try decisions[1].answer
+                == .choice(Choice("sales", ["billing": 0.7, "sales": 0.3], confidence: 0.1))
+        )
+        guard case .score(let score) = try decisions[2].answer else {
+            Issue.record("Expected a score answer.")
+            return
         }
+        #expect(score.levels == ["low", "high"])
     }
 
-    @Test func rejectsUnknownChoice() {
-        var answers = validAnswers
-        answers[1] = .choice(Choice("legal", ["billing": 0.7, "sales": 0.3], confidence: 0))
-        #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
-    }
-
-    @Test func rejectsMismatchedOptions() {
-        var answers = validAnswers
-        answers[1] = .choice(Choice("billing", ["billing": 1], confidence: 1))
-        #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
-    }
-
-    @Test func rejectsProbabilitiesThatDoNotSumToOne() {
-        var answers = validAnswers
-        answers[2] = .score(Score(value: 0.5, probabilities: [0.6, 0.6], confidence: 0))
-        #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
-    }
-
-    @Test func rejectsOutOfRangeProbability() {
-        var answers = validAnswers
-        answers[0] = .binary(Binary(probability: 1.5))
-        #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
-    }
-
-    @Test func rejectsWrongLevelCount() {
-        var answers = validAnswers
-        answers[2] = .score(Score(value: 1, probabilities: [0.2, 0.3, 0.5], confidence: 0))
-        #expect(throws: DecisionError.self) { try response(answers).validate(against: questions) }
+    @Test func setsTheQuestionIndexOfABackendError() throws {
+        var response = response(validAnswers)
+        response.decisions[1] = DecisionSession.Decision(.failure(.refusal(message: "No.")))
+        try response.complete(for: questions)
+        guard case .failure(let error) = response.decisions[1].result else {
+            Issue.record("Expected a failed decision.")
+            return
+        }
+        #expect(error.kind == .refusal)
+        #expect(error.questionIndex == 1)
+        #expect(error.message == "The model refused to answer: No.")
     }
 }

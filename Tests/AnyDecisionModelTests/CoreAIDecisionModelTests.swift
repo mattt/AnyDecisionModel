@@ -252,10 +252,14 @@ import Testing
             let response = try await session.decide(questions)
             #expect(model.isLoaded)
             #expect(response.modelID == makeModel().modelID)
-            #expect(response.usage.inputTokenCount > 0)
+            #expect((response.usage.inputTokenCount ?? 0) > 0)
             #expect(response.usage.outputTokenCount == 0)
-            #expect(response.diagnostics.count == questions.count)
-            for diagnostics in response.diagnostics {
+            #expect(
+                response.usage.cachedInputTokenCount
+                    == response.testDiagnostics.map(\.cachedTokenCount).reduce(0, +)
+            )
+            #expect(response.testDiagnostics.count == questions.count)
+            for diagnostics in response.testDiagnostics {
                 #expect(diagnostics.allowedAnswerMass > 0 && diagnostics.allowedAnswerMass <= 1)
                 #expect(diagnostics.cachedTokenCount > 0)
                 #expect(diagnostics.evaluatedTokenCount > 0)
@@ -271,8 +275,8 @@ import Testing
             let session = DecisionSession(model: model, state: .text(ticket))
             try await session.prewarm()
             let response = try await session.decide(questions)
-            #expect(response.diagnostics[0].cachedTokenCount == prefix)
-            for diagnostics in response.diagnostics {
+            #expect(response.testDiagnostics[0].cachedTokenCount == prefix)
+            for diagnostics in response.testDiagnostics {
                 #expect(diagnostics.cachedTokenCount >= prefix)
             }
         }
@@ -294,7 +298,7 @@ import Testing
             let together = try await DecisionSession(model: model, state: .text(ticket)).decide(questions)
             for index in questions.indices {
                 expectClose(
-                    probabilities(together.answers[index]),
+                    probabilities(try together.answers()[index]),
                     alone[index],
                     tolerance: tolerance,
                     "together: \(index)"
@@ -304,7 +308,7 @@ import Testing
             // In reverse order.
             let reversed = try await DecisionSession(model: model, state: .text(ticket)).decide(questions.reversed())
             for index in questions.indices {
-                let answer = reversed.answers[questions.count - 1 - index]
+                let answer = try reversed.answers()[questions.count - 1 - index]
                 expectClose(probabilities(answer), alone[index], tolerance: tolerance, "reversed: \(index)")
             }
 
@@ -319,7 +323,7 @@ import Testing
             let unrelatedResponse = try await DecisionSession(model: model, state: .text(ticket))
                 .decide(unrelated + questions)
             for index in questions.indices {
-                let answer = unrelatedResponse.answers[unrelated.count + index]
+                let answer = try unrelatedResponse.answers()[unrelated.count + index]
                 expectClose(probabilities(answer), alone[index], tolerance: tolerance, "unrelated: \(index)")
             }
         }
@@ -371,10 +375,11 @@ import Testing
                 .decide([questions[0]])
             #expect(
                 fallbackResponse.usage.inputTokenCount
-                    == originalResponse.usage.inputTokenCount + fallbackTokens.count - originalTokens.count
+                    == originalResponse.usage.inputTokenCount.map { $0 + fallbackTokens.count - originalTokens.count }
             )
             #expect(
-                fallbackResponse.diagnostics[0].cachedTokenCount == originalResponse.diagnostics[0].cachedTokenCount
+                fallbackResponse.testDiagnostics[0].cachedTokenCount
+                    == originalResponse.testDiagnostics[0].cachedTokenCount
             )
         }
 
@@ -387,15 +392,15 @@ import Testing
                 .decide(questions)
             for index in questions.indices {
                 expectClose(
-                    probabilities(cached.answers[index]),
-                    probabilities(uncached.answers[index]),
+                    probabilities(try cached.answers()[index]),
+                    probabilities(try uncached.answers()[index]),
                     tolerance: halfPrecisionTolerance,
                     "cache: \(index)"
                 )
-                #expect(uncached.diagnostics[index].cachedTokenCount == 0)
-                #expect(cached.diagnostics[index].cachedTokenCount > 0)
-                #expect(uncached.diagnostics[index].duration > .zero)
-                #expect(cached.diagnostics[index].duration > .zero)
+                #expect(uncached.testDiagnostics[index].cachedTokenCount == 0)
+                #expect(cached.testDiagnostics[index].cachedTokenCount > 0)
+                #expect(uncached.testDiagnostics[index].duration > .zero)
+                #expect(cached.testDiagnostics[index].duration > .zero)
             }
         }
 
@@ -407,8 +412,8 @@ import Testing
             let second = try await session.decide(questions)
             for index in questions.indices {
                 expectClose(
-                    probabilities(first.answers[index]),
-                    probabilities(second.answers[index]),
+                    probabilities(try first.answers()[index]),
+                    probabilities(try second.answers()[index]),
                     tolerance: 1e-6,
                     "repeat: \(index)"
                 )

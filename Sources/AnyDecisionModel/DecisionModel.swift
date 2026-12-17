@@ -39,8 +39,19 @@ public protocol DecisionModelExecutor: Sendable {
     /// Read custom options only for your own model type,
     /// with `request.options[custom: MyDecisionModel.self]`.
     ///
+    /// Return one ``DecisionSession/Decision`` for each question, in the order of the questions.
+    /// Put an error that belongs to one question,
+    /// such as a refusal or an answer that can't be decoded,
+    /// in that question's decision as a failure.
+    /// Throw for an error that concerns the whole request,
+    /// such as a transport failure, a blocked input,
+    /// or a response that can't be matched to the questions.
+    /// The session checks each answer against its question
+    /// and sets each decision's ``DecisionSession/Decision/id``
+    /// and each failed decision's ``DecisionError/questionIndex``.
+    ///
     /// - Parameter request: The questions, the state that they are about, and the options.
-    /// - Returns: A response with one answer for each question, in the order of the questions.
+    /// - Returns: A response with one decision for each question, in the order of the questions.
     func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response
 }
 

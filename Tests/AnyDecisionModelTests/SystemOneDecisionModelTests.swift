@@ -46,7 +46,7 @@ private func requestBody(_ recorded: StubURLProtocol.Recorded) throws -> [String
 
 /// Sends one batch through a model and returns the recorded request.
 ///
-/// The response has no answers, so the call throws after the request is recorded.
+/// The response has no answers, so every decision fails.
 private func record(
     _ questions: [Question],
     about state: DecisionState,
@@ -70,7 +70,7 @@ struct SystemOneDecisionModelTests {
         let response = try await session.decide([.binary(instructions: "Is this urgent?")])
 
         #expect(response.modelID == "served-model")
-        #expect(response.answers == [.binary(Binary(probability: 0.75))])
+        #expect(try response.answers() == [.binary(Binary(probability: 0.75))])
         #expect(response.usage == DecisionSession.Usage(inputTokenCount: 42, outputTokenCount: 1))
 
         let recorded = try #require(host.recorded.first)
@@ -358,7 +358,7 @@ struct SystemOneDecisionModelTests {
 
         let response = try await session.decide([.binary(instructions: "Is this urgent?")])
 
-        #expect(response.answers == [.binary(Binary(probability: 0.8, confidence: 0.4))])
+        #expect(try response.answers() == [.binary(Binary(probability: 0.8, confidence: 0.4))])
     }
 
     /// A binary confidence from -0.01 through 1.01 is kept as the server sent it.
@@ -390,13 +390,15 @@ struct SystemOneDecisionModelTests {
         )
         let session = DecisionSession(model: try makeModel(host), state: "ticket")
 
-        await expectDecisionError(
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.8)))
+        expectDecisionError(
             DecisionError.invalidResponse(
                 "Question at index 1: The confidence \(confidence) is not a probability.",
                 questionIndex: 1
             )
         ) {
-            try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+            try response.decisions[1].answer
         }
     }
 
@@ -424,7 +426,7 @@ struct SystemOneDecisionModelTests {
         }
     }
 
-    @Test func ignoresLabelMassAndUsageAdditions() async throws {
+    @Test func readsLabelMassCachedTokensAndMetadata() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
             json: """
@@ -432,8 +434,9 @@ struct SystemOneDecisionModelTests {
                  "answers": {
                    "0": {"type": "noul", "noul": 0.3, "label_mass": 0.97},
                    "1": {"type": "choice", "choice": "b", "probabilities": {"a": 0.4, "b": 0.6},
-                         "confidence": 0.03, "label_mass": 0.88}
+                         "confidence": 0.03}
                  },
+                 "id": "resp-7",
                  "usage": {"input_tokens": 120, "output_tokens": 1, "cached_tokens": 96,
                            "cost": 0.00012, "cost_details": {"upstream": 0.0001}}}
                 """
@@ -446,37 +449,200 @@ struct SystemOneDecisionModelTests {
         ])
 
         #expect(
-            response.answers == [
+            try response.answers() == [
                 .binary(Binary(probability: 0.3)),
                 .choice(Choice("b", ["a": 0.4, "b": 0.6], confidence: 0.03)),
             ]
         )
-        #expect(response.usage == DecisionSession.Usage(inputTokenCount: 120, outputTokenCount: 1))
-        #expect(response.diagnostics.isEmpty)
+        #expect(
+            response.usage
+                == DecisionSession.Usage(inputTokenCount: 120, outputTokenCount: 1, cachedInputTokenCount: 96)
+        )
+        #expect(response.decisions[0].diagnostics == DecisionSession.Diagnostics(allowedAnswerMass: 0.97))
+        #expect(response.decisions[1].diagnostics == nil)
+        #expect(
+            response.metadata == [
+                "id": "resp-7",
+                "usage": ["cost": 0.00012, "cost_details": ["upstream": 0.0001]],
+            ]
+        )
+    }
+
+    @Test func leavesUsageCountsThatTheServerOmitsUnset() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}}, "usage": {"input_tokens": 9}}"#)
+        host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}}}"#)
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let partial = try await session.decide([.binary(instructions: "A?")])
+        #expect(partial.usage == DecisionSession.Usage(inputTokenCount: 9))
+        #expect(partial.usage.outputTokenCount == nil)
+        #expect(partial.usage.cachedInputTokenCount == nil)
+        #expect(partial.metadata.isEmpty)
+
+        let missing = try await session.decide([.binary(instructions: "A?")])
+        #expect(missing.usage == DecisionSession.Usage())
+        #expect(missing.usage.inputTokenCount == nil)
+        #expect(missing.usage.outputTokenCount == nil)
     }
 
     @Test(
         arguments: [
-            #"{"type": "refusal", "refusal": "I can't help with that."}"#,
-            #"{"refusal": "I can't help with that."}"#,
-            #"{"type": "refusal"}"#,
+            (
+                #"{"type": "refusal", "refusal": "I can't help with that."}"#,
+                "The model refused to answer: I can't help with that."
+            ),
+            (#"{"refusal": "I can't help with that."}"#, "The model refused to answer: I can't help with that."),
+            (#"{"type": "refusal"}"#, "The model refused to answer."),
         ]
     )
-    func refusalThrowsDecodingError(answer: String) async throws {
+    func refusalFailsOnlyItsDecision(answer: String, message: String) async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
             json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.5}, "1": \#(answer)}}"#
         )
         let session = DecisionSession(model: try makeModel(host), state: "ticket")
 
-        do {
-            _ = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
-            Issue.record("Expected an error.")
-        } catch let error as DecisionError where error.kind == .decodingError {
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.5)))
+        expectDecisionError(DecisionError(kind: .refusal, message: message, questionIndex: 1)) {
+            try response.decisions[1].answer
+        }
+        expectDecisionError(DecisionError(kind: .refusal, message: message, questionIndex: 1)) {
+            try response.answers()
         }
     }
 
-    @Test func unknownAnswerTypeThrowsDecodingError() async throws {
+    // MARK: - Validation of a keyed response
+
+    @Test func bodyThatDoesNotDecodeThrowsFromTheBatch() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": [0.5, 0.5]}"#)
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        await #expect {
+            try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+        } throws: { error in
+            (error as? DecisionError)?.kind == .decodingError
+        }
+    }
+
+    @Test func missingAnswerFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {"0": {"type": "noul", "noul": 0.5}}}"#)
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.5)))
+        expectDecisionError(
+            DecisionError.invalidResponse("No answer for the question at index 1.", questionIndex: 1)
+        ) {
+            try response.decisions[1].answer
+        }
+    }
+
+    @Test func answerForAKeyThatWasNotSentIsIgnored() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {
+                  "0": {"type": "noul", "noul": 0.5},
+                  "7": {"type": "noul", "noul": 0.9},
+                  "extra": {"type": "box", "box": [1]}
+                }}
+                """
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        #expect(response.decisions.count == 1)
+        #expect(try response.answers() == [.binary(Binary(probability: 0.5))])
+    }
+
+    @Test func answerOfTheWrongKindFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {
+                  "0": {"type": "noul", "noul": 0.5},
+                  "1": {"type": "noul", "noul": 0.5}
+                }}
+                """
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([
+            .binary(instructions: "A?"),
+            .score(instructions: "B?", levels: ["low", "high"]),
+        ])
+
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.5)))
+        expectDecisionError(
+            DecisionError.invalidResponse("Question at index 1: Expected a score answer.", questionIndex: 1)
+        ) {
+            try response.decisions[1].answer
+        }
+    }
+
+    @Test func choiceWithOtherOptionsFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {
+                  "0": {"type": "choice", "choice": "a", "probabilities": {"a": 0.6, "z": 0.4}, "confidence": 0.1},
+                  "1": {"type": "noul", "noul": 0.5}
+                }}
+                """
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([
+            .choice(instructions: "Which?", options: [ChoiceOption("a"), ChoiceOption("b")]),
+            .binary(instructions: "B?"),
+        ])
+
+        expectDecisionError(
+            DecisionError.invalidResponse(
+                "Question at index 0: The probabilities do not match the options.",
+                questionIndex: 0
+            )
+        ) {
+            try response.decisions[0].answer
+        }
+        #expect(try response.decisions[1].answer == .binary(Binary(probability: 0.5)))
+    }
+
+    @Test func unknownAnswerTypeFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {
+                  "0": {"type": "box", "box": [0.1, 0.2, 0.3, 0.4]},
+                  "1": {"type": "noul", "noul": 0.5}
+                }}
+                """
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([
+            .binary(instructions: "Where is the dog?"),
+            .binary(instructions: "Is it a dog?"),
+        ])
+
+        guard case .failure(let error) = response.decisions[0].result else {
+            Issue.record("Expected a failed decision.")
+            return
+        }
+        #expect(error.kind == .decodingError)
+        #expect(error.questionIndex == 0)
+        #expect(error.underlyingError is DecodingError)
+        #expect(try response.decisions[1].answer == .binary(Binary(probability: 0.5)))
+    }
+
+    @Test func unknownAnswerTypeThrowsDecodingErrorForOneQuestion() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
             json: #"{"model": "m", "answers": {"0": {"type": "box", "box": [0.1, 0.2, 0.3, 0.4]}}}"#
@@ -487,6 +653,7 @@ struct SystemOneDecisionModelTests {
             _ = try await session.decide(.binary(instructions: "Where is the dog?"))
             Issue.record("Expected an error.")
         } catch let error as DecisionError where error.kind == .decodingError {
+            #expect(error.questionIndex == 0)
         }
     }
 
@@ -1217,7 +1384,7 @@ struct SystemOneDecisionModelImageTests {
 
         #expect(response.modelID == "LiquidAI/d1-Omni-2B-GGUF:Q8_0")
         #expect(
-            response.answers == [
+            try response.answers() == [
                 .binary(Binary(probability: 0.9365451169408922)),
                 .choice(
                     Choice(

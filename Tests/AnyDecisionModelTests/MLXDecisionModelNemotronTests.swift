@@ -456,9 +456,9 @@ import Testing
                     let reference = try #require(testCase.layouts[layoutName])
                     let session = DecisionSession(model: model, state: testCase.state.state)
                     let response = try await session.decide(questions)
-                    #expect(response.answers.count == questions.count)
+                    #expect(try response.answers().count == questions.count)
                     for (index, question) in questions.enumerated() {
-                        let probabilities = codeProbabilities(response.answers[index], question: question)
+                        let probabilities = codeProbabilities(try response.answers()[index], question: question)
                         let quantized = reference.quantizedProbabilities[index]
                         let bf16 = reference.probabilities[index]
                         #expect(probabilities.count == quantized.count, "\(testCase.name) \(index)")
@@ -496,7 +496,7 @@ import Testing
                     state: testCase.state.state
                 )
                 .decide(questions)
-                #expect(automatic.answers == explicit.answers)
+                #expect(try automatic.answers() == explicit.answers())
             }
 
             @Test func otherFormatsRejectTheModel() async throws {
@@ -528,17 +528,17 @@ import Testing
                 let first = try await executor.decide(request)
                 let second = try await executor.decide(request)
                 #expect(executor.nemotronState.stateEvaluationCount == 1)
-                #expect(first.answers == second.answers)
+                #expect(try first.answers() == second.answers())
 
                 // After eviction, the reloaded weights evaluate the state again.
                 model.removeFromCache()
                 let third = try await executor.decide(request)
                 #expect(executor.nemotronState.stateEvaluationCount == 2)
-                #expect(third.answers == first.answers)
+                #expect(try third.answers() == first.answers())
                 #expect(first.usage.inputTokenCount == read.inputIDs.count)
-                #expect(first.diagnostics.allSatisfy { $0.cachedTokenCount == stateLength })
+                #expect(first.testDiagnostics.allSatisfy { $0.cachedTokenCount == stateLength })
                 #expect(
-                    first.diagnostics.map(\.evaluatedTokenCount).reduce(0, +) == read.inputIDs.count - stateLength
+                    first.testDiagnostics.map(\.evaluatedTokenCount).reduce(0, +) == read.inputIDs.count - stateLength
                 )
             }
 

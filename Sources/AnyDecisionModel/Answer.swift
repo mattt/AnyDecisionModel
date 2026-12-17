@@ -69,7 +69,7 @@ public struct Binary: Hashable, Sendable {
     /// A session accepts a finite value from -0.01 through 1.01,
     /// the range from 0 to 1 with the tolerance of the other confidence values,
     /// and keeps it unchanged.
-    /// A value outside that range fails the whole batch
+    /// A value outside that range fails the answer's ``DecisionSession/Decision``
     /// with ``DecisionError/invalidResponse(_:)``,
     /// and a value that is not a number fails it with a ``DecisionError/Kind/decodingError`` error,
     /// even for a caller that reads only the probability.

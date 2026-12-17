@@ -525,8 +525,11 @@ import Foundation
             return DecisionSession.Response(
                 modelID: model.modelID,
                 answers: answers,
-                usage: DecisionSession.Usage(inputTokenCount: inputTokenCount, outputTokenCount: 0),
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                // The input count holds the shared state once,
+                // but each decision's diagnostics count the state as cached,
+                // so their sum is not a part of the input count.
+                usage: DecisionSession.Usage(inputTokenCount: inputTokenCount, outputTokenCount: 0)
             )
         }
 

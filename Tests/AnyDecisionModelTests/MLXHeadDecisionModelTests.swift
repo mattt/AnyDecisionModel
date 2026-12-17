@@ -251,15 +251,15 @@ import Testing
                 .decide(questions)
             for index in questions.indices {
                 let difference = maximumDifference(
-                    probabilities(cached.answers[index]),
-                    probabilities(uncached.answers[index])
+                    probabilities(try cached.answers()[index]),
+                    probabilities(try uncached.answers()[index])
                 )
                 #expect(difference < 0.01, "question \(index): \(difference)")
-                #expect(cached.diagnostics[index].cachedTokenCount > 0)
-                #expect(uncached.diagnostics[index].cachedTokenCount == 0)
+                #expect(cached.testDiagnostics[index].cachedTokenCount > 0)
+                #expect(uncached.testDiagnostics[index].cachedTokenCount == 0)
                 #expect(
-                    cached.diagnostics[index].cachedTokenCount + cached.diagnostics[index].evaluatedTokenCount
-                        == uncached.diagnostics[index].evaluatedTokenCount
+                    cached.testDiagnostics[index].cachedTokenCount + cached.testDiagnostics[index].evaluatedTokenCount
+                        == uncached.testDiagnostics[index].evaluatedTokenCount
                 )
             }
             #expect(cached.usage.inputTokenCount == uncached.usage.inputTokenCount)
@@ -278,8 +278,8 @@ import Testing
             let reversed = try await DecisionSession(model: model, state: .text(ticket))
                 .decide(questions.reversed())
             for index in questions.indices {
-                #expect(maximumDifference(probabilities(together.answers[index]), alone[index]) < 1e-6)
-                let answer = reversed.answers[questions.count - 1 - index]
+                #expect(maximumDifference(probabilities(try together.answers()[index]), alone[index]) < 1e-6)
+                let answer = try reversed.answers()[questions.count - 1 - index]
                 #expect(maximumDifference(probabilities(answer), alone[index]) < 1e-6)
             }
         }
@@ -299,9 +299,13 @@ import Testing
             let response = try await DecisionSession(model: makeModel(), state: .text(ticket)).decide(questions)
             #expect(response.modelID == modelID)
             #expect(response.usage.outputTokenCount == 0)
-            #expect(response.diagnostics.count == questions.count)
+            #expect(
+                response.usage.cachedInputTokenCount
+                    == response.testDiagnostics.map(\.cachedTokenCount).reduce(0, +)
+            )
+            #expect(response.testDiagnostics.count == questions.count)
             var total = 0
-            for diagnostics in response.diagnostics {
+            for diagnostics in response.testDiagnostics {
                 #expect(diagnostics.allowedAnswerMass == 1)
                 #expect(diagnostics.evaluatedTokenCount > 0)
                 #expect(diagnostics.duration > .zero)
