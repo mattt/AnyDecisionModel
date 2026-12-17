@@ -176,6 +176,72 @@ import Testing
             }
         }
 
+        /// The middle result of the simulated engine in ``usageCountsOnlyPromptsWithTiming(middle:)``.
+        enum MiddleResult: String, CaseIterable, CustomTestStringConvertible {
+            /// The engine throws `noLogits` after it reads the prompt, with no timing.
+            case noLogits
+            /// The engine returns too few logits for the answer tokens, with timing.
+            case shortLogits
+
+            var testDescription: String { rawValue }
+        }
+
+        /// Scores three binary questions of four tokens each with a simulated engine
+        /// whose middle prompt fails.
+        @available(macOS 27, iOS 27, *)
+        @Test(arguments: MiddleResult.allCases)
+        func usageCountsOnlyPromptsWithTiming(middle: MiddleResult) async throws {
+            let plans = (0 ..< 3).map { index in
+                CoreAIDecisionModel.Plan(
+                    question: .binary(instructions: "Question \(index)?"),
+                    tokenMap: [[0], [1]],
+                    rotations: [[0, 1]]
+                )
+            }
+            let calls = LockedState<[Int]>([])
+            let response = try await CoreAIDecisionModel.respond(
+                to: plans,
+                modelID: "simulated",
+                calibration: nil,
+                promptTokens: { _, _ in [10, 11, 12, 13] },
+                logits: { tokens, index in
+                    calls.withLock { $0.append(index) }
+                    let timing = CoreAIKit.Decision.Timing(promptTokens: tokens.count, reusedTokens: 3, seconds: 0)
+                    guard index == 1 else {
+                        return CoreAIKit.Decision.Logits(values: [0, 1], timing: timing)
+                    }
+                    switch middle {
+                    case .noLogits:
+                        throw decisionError(for: CoreAIKit.DecisionError.noLogits, index: index)
+                    case .shortLogits:
+                        return CoreAIKit.Decision.Logits(values: [0], timing: timing)
+                    }
+                }
+            )
+
+            #expect(calls.withLock { $0 } == [0, 1, 2])
+            #expect(response.modelID == "simulated")
+            #expect(throws: Never.self) { try response.decisions[0].answer }
+            #expect(throws: Never.self) { try response.decisions[2].answer }
+            guard case .failure(let error) = response.decisions[1].result else {
+                Issue.record("Expected a failed decision.")
+                return
+            }
+            #expect(error.kind == .invalidResponse)
+            #expect(error.questionIndex == 1)
+            #expect(response.usage.outputTokenCount == 0)
+            switch middle {
+            case .noLogits:
+                // The engine may have read part of the failed prompt, so the totals are unknown.
+                #expect(response.usage.inputTokenCount == nil)
+                #expect(response.usage.cachedInputTokenCount == nil)
+            case .shortLogits:
+                // The engine reported timing for every prompt.
+                #expect(response.usage.inputTokenCount == 12)
+                #expect(response.usage.cachedInputTokenCount == 9)
+            }
+        }
+
         @available(macOS 27, iOS 27, *)
         @Test func kitErrorsMapToDecisionErrors() {
             let tooLong = CoreAIKit.DecisionError.promptTooLong(tokens: 9000, max: 8191)

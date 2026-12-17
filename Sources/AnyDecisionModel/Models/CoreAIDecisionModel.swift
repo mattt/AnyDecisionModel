@@ -256,6 +256,111 @@ import Foundation
             return tokenMap.map { ids in ids.map { Double(logits[$0]) - normalizer } }
         }
 
+        /// A question with the answer tokens and option orders to score.
+        struct Plan {
+            let question: Question
+            let tokenMap: [[Int]]
+            let rotations: [[Int]]
+        }
+
+        /// Scores each plan's prompts and returns a decision for each question.
+        ///
+        /// The usage counts every prompt for which the engine returned logits and timing,
+        /// including the earlier prompts of a question that fails later.
+        /// If the engine throws for a prompt before it returns them,
+        /// and the question's decision fails,
+        /// the input and cached input counts are `nil`,
+        /// because the engine may have read part of the prompt.
+        ///
+        /// - Parameters:
+        ///   - plans: The questions to score, in order.
+        ///   - modelID: The identifier of the model.
+        ///   - calibration: The calibration to apply, if any.
+        ///   - promptTokens: A closure that returns the prompt tokens
+        ///     for the question at an index with an option order.
+        ///   - logits: A closure that runs prompt tokens through the engine
+        ///     for the question at an index.
+        static func respond(
+            to plans: [Plan],
+            modelID: String,
+            calibration: Calibration?,
+            isolation: isolated (any Actor)? = #isolation,
+            promptTokens: (Int, [Int]) throws -> [Int],
+            logits: ([Int], Int) async throws -> CoreAIKit.Decision.Logits
+        ) async throws -> DecisionSession.Response {
+            var inputTokenCount = 0
+            var cachedInputTokenCount = 0
+            // Whether a prompt failed before the engine reported its timing.
+            var countsAreIncomplete = false
+
+            let decisions = try await decisions(count: plans.count) { index in
+                let plan = plans[index]
+                let isBinary = if case .binary = plan.question { true } else { false }
+                var totals = [Double](repeating: 0, count: plan.tokenMap.count)
+                var mass = 0.0
+                var cachedTokenCount = 0
+                var evaluatedTokenCount = 0
+                var duration = Duration.zero
+
+                for order in plan.rotations {
+                    try Task.checkCancellation()
+                    let start = ContinuousClock.now
+                    let tokens = try promptTokens(index, order)
+                    var elapsed = start.duration(to: .now)
+
+                    let result: CoreAIKit.Decision.Logits
+                    do {
+                        result = try await logits(tokens, index)
+                    } catch {
+                        countsAreIncomplete = true
+                        throw error
+                    }
+                    inputTokenCount += tokens.count
+                    cachedInputTokenCount += result.timing.reusedTokens
+                    let readStart = ContinuousClock.now
+                    let tokenLogProbabilities = try tokenLogProbabilities(
+                        result.values,
+                        tokenMap: plan.tokenMap,
+                        index: index
+                    )
+                    let (logMasses, allowedMass) = TokenScoring.logMasses(tokenLogProbabilities)
+                    let probabilities = (calibration ?? .identity).probabilities(
+                        logMasses: logMasses,
+                        binary: isBinary
+                    )
+                    // Position i in this rotation holds answer order[i].
+                    for (position, answerIndex) in order.enumerated() {
+                        totals[answerIndex] += probabilities[position] / Double(plan.rotations.count)
+                    }
+                    mass += allowedMass / Double(plan.rotations.count)
+                    cachedTokenCount += result.timing.reusedTokens
+                    evaluatedTokenCount += result.timing.processedTokens
+                    elapsed += readStart.duration(to: .now)
+                    duration += elapsed + .seconds(result.timing.seconds)
+                }
+
+                return (
+                    TokenScoring.answer(for: plan.question, probabilities: totals),
+                    DecisionSession.Diagnostics(
+                        allowedAnswerMass: mass,
+                        cachedTokenCount: cachedTokenCount,
+                        evaluatedTokenCount: evaluatedTokenCount,
+                        duration: duration
+                    )
+                )
+            }
+
+            return DecisionSession.Response(
+                modelID: modelID,
+                decisions: decisions,
+                usage: DecisionSession.Usage(
+                    inputTokenCount: countsAreIncomplete ? nil : inputTokenCount,
+                    outputTokenCount: 0,
+                    cachedInputTokenCount: countsAreIncomplete ? nil : cachedInputTokenCount
+                )
+            )
+        }
+
         /// Scores each question in order and returns a decision for each.
         ///
         /// An ``DecisionError/Kind/invalidResponse`` error for the question being scored,
@@ -409,12 +514,6 @@ import Foundation
             try await preparePrefix(for: state, decider: decider, fill: true)
         }
 
-        private struct Plan {
-            let question: Question
-            let tokenMap: [[Int]]
-            let rotations: [[Int]]
-        }
-
         func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response {
             let questions = request.questions
             let state = request.state
@@ -423,7 +522,7 @@ import Foundation
 
             // Check every token mapping before running inference.
             let encode = { (text: String) in tokenizer.encode(text: text, addSpecialTokens: false) }
-            let plans = try questions.enumerated().map { index, question -> Plan in
+            let plans = try questions.enumerated().map { index, question -> CoreAIDecisionModel.Plan in
                 let labels = TokenScoring.labels(for: question)
                 let tokenMap = try TokenScoring.tokenMap(for: labels, index: index, encode: encode)
                 var rotations = [Array(labels.indices)]
@@ -432,7 +531,7 @@ import Foundation
                         Array(labels.indices[r...]) + Array(labels.indices[..<r])
                     }
                 }
-                return Plan(question: question, tokenMap: tokenMap, rotations: rotations)
+                return CoreAIDecisionModel.Plan(question: question, tokenMap: tokenMap, rotations: rotations)
             }
 
             if model.prefixCaching {
@@ -441,76 +540,25 @@ import Foundation
                 try await preparePrefix(for: state, decider: decider, fill: prefixState != state)
             }
 
-            // The input counts include every prompt that the engine read,
-            // including the prompts of a question that fails later.
-            var inputTokenCount = 0
-            var cachedInputTokenCount = 0
-
-            let decisions = try await CoreAIDecisionModel.decisions(count: plans.count) { index in
-                let plan = plans[index]
-                let isBinary = if case .binary = plan.question { true } else { false }
-                var totals = [Double](repeating: 0, count: plan.tokenMap.count)
-                var mass = 0.0
-                var cachedTokenCount = 0
-                var evaluatedTokenCount = 0
-                var duration = Duration.zero
-
-                for order in plan.rotations {
-                    try Task.checkCancellation()
-                    let start = ContinuousClock.now
-                    let user = try TokenScoring.userMessage(state: state, question: plan.question, optionOrder: order)
-                    let tokens: [Int]
+            return try await CoreAIDecisionModel.respond(
+                to: plans,
+                modelID: model.modelID,
+                calibration: model.calibration,
+                promptTokens: { index, order in
+                    let user = try TokenScoring.userMessage(
+                        state: state,
+                        question: plans[index].question,
+                        optionOrder: order
+                    )
                     do {
-                        tokens = try model.promptTokens(user: user, tokenizer: tokenizer)
+                        return try model.promptTokens(user: user, tokenizer: tokenizer)
                     } catch {
                         throw decisionError(for: error, index: index)
                     }
-                    var elapsed = start.duration(to: .now)
-
-                    let logits = try await self.logits(for: tokens, decider: decider, index: index)
-                    inputTokenCount += tokens.count
-                    cachedInputTokenCount += logits.timing.reusedTokens
-                    let readStart = ContinuousClock.now
-                    let tokenLogProbabilities = try CoreAIDecisionModel.tokenLogProbabilities(
-                        logits.values,
-                        tokenMap: plan.tokenMap,
-                        index: index
-                    )
-                    let (logMasses, allowedMass) = TokenScoring.logMasses(tokenLogProbabilities)
-                    let probabilities = (model.calibration ?? .identity).probabilities(
-                        logMasses: logMasses,
-                        binary: isBinary
-                    )
-                    // Position i in this rotation holds answer order[i].
-                    for (position, answerIndex) in order.enumerated() {
-                        totals[answerIndex] += probabilities[position] / Double(plan.rotations.count)
-                    }
-                    mass += allowedMass / Double(plan.rotations.count)
-                    cachedTokenCount += logits.timing.reusedTokens
-                    evaluatedTokenCount += logits.timing.processedTokens
-                    elapsed += readStart.duration(to: .now)
-                    duration += elapsed + .seconds(logits.timing.seconds)
+                },
+                logits: { tokens, index in
+                    try await self.logits(for: tokens, decider: decider, index: index)
                 }
-
-                return (
-                    TokenScoring.answer(for: plan.question, probabilities: totals),
-                    DecisionSession.Diagnostics(
-                        allowedAnswerMass: mass,
-                        cachedTokenCount: cachedTokenCount,
-                        evaluatedTokenCount: evaluatedTokenCount,
-                        duration: duration
-                    )
-                )
-            }
-
-            return DecisionSession.Response(
-                modelID: model.modelID,
-                decisions: decisions,
-                usage: DecisionSession.Usage(
-                    inputTokenCount: inputTokenCount,
-                    outputTokenCount: 0,
-                    cachedInputTokenCount: cachedInputTokenCount
-                )
             )
         }
 
