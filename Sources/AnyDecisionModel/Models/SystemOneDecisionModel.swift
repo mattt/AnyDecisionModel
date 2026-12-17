@@ -134,8 +134,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
     /// Whether a request without an API key throws ``DecisionError/missingCredentials``
     /// before it is sent.
     ///
-    /// Only the Jev configuration sets this,
-    /// to keep the behavior of ``JevDecisionModel``.
+    /// Only the Jev configuration sets this.
     let requiresAPIKey: Bool
 
     /// Creates a model for a server that implements the System One API.
@@ -319,28 +318,16 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
     }
 
     public func makeExecutor() -> any DecisionModelExecutor {
-        makeExecutor(readsCustomOptions: true)
-    }
-
-    /// Creates an executor.
-    ///
-    /// - Parameter readsCustomOptions: Whether the executor applies
-    ///   the request's options for `SystemOneDecisionModel`.
-    ///   ``JevDecisionModel`` and ``OllamaDecisionModel`` pass `false`,
-    ///   because their custom options type is `Never`
-    ///   and options for another model type must not reach them.
-    func makeExecutor(readsCustomOptions: Bool) -> any DecisionModelExecutor {
-        Executor(model: self, readsCustomOptions: readsCustomOptions)
+        Executor(model: self)
     }
 
     private struct Executor: DecisionModelExecutor {
         let model: SystemOneDecisionModel
-        let readsCustomOptions: Bool
 
         func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response {
             var extraBody = model.extraBody
             var headers = model.headers
-            if readsCustomOptions, let custom = request.options[custom: SystemOneDecisionModel.self] {
+            if let custom = request.options[custom: SystemOneDecisionModel.self] {
                 try custom.apply(to: &extraBody, headers: &headers)
             }
 
@@ -435,7 +422,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
 extension SystemOneDecisionModel {
     /// Returns a model for the TypeSafe Jev API.
     ///
-    /// The model has the same configuration and behavior as ``JevDecisionModel``.
+    /// The model retries HTTP 429, 503, and 529 with the default retry policy.
     /// A request without an API key throws ``DecisionError/missingCredentials``
     /// before it is sent.
     ///
@@ -469,10 +456,13 @@ extension SystemOneDecisionModel {
 
     /// Returns a model for a System One model in Ollama.
     ///
-    /// The model has the same configuration and behavior as ``OllamaDecisionModel``.
-    /// It sends an API key only when one is set,
-    /// sends `keep_alive` only when `keepAlive` is not `nil`,
+    /// The model needs Ollama v0.35.0 or later,
+    /// or v0.40.5 or later for cloud models.
+    /// It sends an API key only when one is set
     /// and does not retry failed requests.
+    /// The model's default body has `keep_alive` only when `keepAlive` is not `nil`.
+    /// A request's ``CustomOptions/extraBody`` can add or replace `keep_alive`,
+    /// so the request can have the field even when `keepAlive` is `nil`.
     ///
     /// - Parameters:
     ///   - modelID: The identifier of a model trained for System One, such as `nimble`.
@@ -515,8 +505,6 @@ extension SystemOneDecisionModel {
 
 // The default arguments of `jev(…)` and `ollama(…)` use these members,
 // so they are `@usableFromInline`.
-// Version 1.0 removes `JevDecisionModel` and `OllamaDecisionModel`,
-// whose public `defaultBaseURL` and `environmentAPIKey(from:)` forward to them.
 
 extension SystemOneDecisionModel {
     /// The default base URL for the TypeSafe Jev API.

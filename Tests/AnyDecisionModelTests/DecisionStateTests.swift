@@ -217,7 +217,7 @@ struct UnsupportedAttachmentTests {
 
     @Test func ollamaRejectsAttachmentsBeforeRequest() async throws {
         let host = StubURLProtocol.Host()
-        let model = OllamaDecisionModel(
+        let model = SystemOneDecisionModel.ollama(
             modelID: "nimble",
             baseURL: host.baseURL,
             session: StubURLProtocol.makeSession()
@@ -225,7 +225,7 @@ struct UnsupportedAttachmentTests {
         let session = DecisionSession(model: model, state: state)
 
         await expectDecisionError(
-            DecisionError.unsupportedState("OllamaDecisionModel does not support image attachments.")
+            DecisionError.unsupportedState("SystemOneDecisionModel does not support image attachments.")
         ) {
             _ = try await session.probability(of: "Is this urgent?")
         }
@@ -241,8 +241,12 @@ struct UnsupportedAttachmentTests {
         host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}}}"#)
         let model: any DecisionModel =
             backend == "jev"
-            ? JevDecisionModel(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession())
-            : OllamaDecisionModel(modelID: "nimble", baseURL: host.baseURL, session: StubURLProtocol.makeSession())
+            ? SystemOneDecisionModel.jev(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession())
+            : SystemOneDecisionModel.ollama(
+                modelID: "nimble",
+                baseURL: host.baseURL,
+                session: StubURLProtocol.makeSession()
+            )
 
         do {
             _ = try await model.makeExecutor().decide(
@@ -266,7 +270,11 @@ struct UnsupportedAttachmentTests {
     @Test func jevSendsTextOnlySegmentsAsString() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: #"{"model": "jev", "answers": {"0": {"noul": 0.5}}}"#)
-        let model = JevDecisionModel(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession())
+        let model = SystemOneDecisionModel.jev(
+            baseURL: host.baseURL,
+            apiKey: "key",
+            session: StubURLProtocol.makeSession()
+        )
         let session = DecisionSession(model: model, state: .segments([.text("first"), .text("second")]))
 
         _ = try await session.probability(of: "Is this urgent?")
@@ -279,7 +287,11 @@ struct UnsupportedAttachmentTests {
     @Test func jevSendsTaggedLookingJSONUnchanged() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: #"{"model": "jev", "answers": {"0": {"noul": 0.5}}}"#)
-        let model = JevDecisionModel(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession())
+        let model = SystemOneDecisionModel.jev(
+            baseURL: host.baseURL,
+            apiKey: "key",
+            session: StubURLProtocol.makeSession()
+        )
         let session = DecisionSession(model: model, state: .json(["$json": 1]))
 
         _ = try await session.probability(of: "Is this urgent?")

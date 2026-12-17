@@ -10,12 +10,6 @@ import Testing
 
 @Suite("RetryPolicy")
 struct RetryPolicyTests {
-    @Test func jevAliasIsTopLevelType() {
-        #expect(JevDecisionModel.RetryPolicy.self == RetryPolicy.self)
-        let policy: JevDecisionModel.RetryPolicy = RetryPolicy.never
-        #expect(JevDecisionModel(apiKey: nil, retryPolicy: policy).retryPolicy == RetryPolicy.never)
-    }
-
     @Test func constantBackoffStrategy() {
         let policy = RetryPolicy(
             strategy: .constant(duration: 1, jitter: 0),

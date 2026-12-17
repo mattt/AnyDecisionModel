@@ -12,8 +12,8 @@ private func makeModel(
     apiKey: String? = nil,
     modelID: String = "nimble",
     keepAlive: TimeInterval? = nil
-) -> OllamaDecisionModel {
-    OllamaDecisionModel(
+) -> SystemOneDecisionModel {
+    SystemOneDecisionModel.ollama(
         modelID: modelID,
         baseURL: host.baseURL,
         apiKey: apiKey,
@@ -27,8 +27,8 @@ private func requestBody(_ host: StubURLProtocol.Host) throws -> [String: Any] {
     return try #require(try JSONSerialization.jsonObject(with: recorded.body) as? [String: Any])
 }
 
-@Suite("OllamaDecisionModel")
-struct OllamaDecisionModelTests {
+@Suite("SystemOneDecisionModel.ollama")
+struct SystemOneOllamaTests {
     @Test func sendsRequestAndDecodesAnswers() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
@@ -140,10 +140,22 @@ struct OllamaDecisionModelTests {
         #expect((body["keep_alive"] as? NSNumber)?.doubleValue == 300)
     }
 
+    @Test func sendsZeroKeepAlive() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "nimble", "answers": {"0": {"type": "noul", "noul": 0.5}}}"#)
+        let session = DecisionSession(model: makeModel(host, keepAlive: 0), state: "ticket")
+
+        _ = try await session.probability(of: "Is this urgent?")
+
+        let recorded = try #require(host.recorded.first)
+        // Zero unloads the model, while a missing field uses the server's setting.
+        #expect(String(decoding: recorded.body, as: UTF8.self).contains(#""keep_alive":0,"#))
+    }
+
     @Test func environmentAPIKey() {
-        #expect(OllamaDecisionModel.environmentAPIKey(from: ["OLLAMA_API_KEY": " abc "]) == "abc")
-        #expect(OllamaDecisionModel.environmentAPIKey(from: ["OLLAMA_API_KEY": "  "]) == nil)
-        #expect(OllamaDecisionModel.environmentAPIKey(from: [:]) == nil)
+        #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: ["OLLAMA_API_KEY": " abc "]) == "abc")
+        #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: ["OLLAMA_API_KEY": "  "]) == nil)
+        #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: [:]) == nil)
     }
 
     @Test func errorResponse() async throws {

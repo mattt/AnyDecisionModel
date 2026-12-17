@@ -149,8 +149,8 @@ struct DecisionCapabilitiesTests {
         let gemini = GeminiDecisionModel(apiKey: nil).capabilities
         #expect(gemini.maximumQuestions == 1000)
         #expect(gemini.probabilitySource == .unspecified)
-        #expect(JevDecisionModel(apiKey: nil).capabilities.probabilitySource == .unspecified)
-        #expect(OllamaDecisionModel(modelID: "nimble").capabilities.probabilitySource == .unspecified)
+        #expect(SystemOneDecisionModel.jev(apiKey: nil).capabilities.probabilitySource == .unspecified)
+        #expect(SystemOneDecisionModel.ollama(modelID: "nimble").capabilities.probabilitySource == .unspecified)
     }
 }
 

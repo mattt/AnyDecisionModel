@@ -11,7 +11,7 @@ private let okResponse = """
     {"model": "jev-1.13.0", "answers": {"0": {"noul": 0.75}}, "usage": {"input_tokens": 42, "output_tokens": 0}}
     """
 
-private let fastRetries = JevDecisionModel.RetryPolicy(
+private let fastRetries = RetryPolicy(
     strategy: .constant(duration: 0.001),
     maximumInterval: 0.01,
     maximumRetries: 3
@@ -20,9 +20,9 @@ private let fastRetries = JevDecisionModel.RetryPolicy(
 private func makeModel(
     _ host: StubURLProtocol.Host,
     apiKey: String? = "test-key",
-    retryPolicy: JevDecisionModel.RetryPolicy = fastRetries
-) -> JevDecisionModel {
-    JevDecisionModel(
+    retryPolicy: RetryPolicy = fastRetries
+) -> SystemOneDecisionModel {
+    SystemOneDecisionModel.jev(
         baseURL: host.baseURL,
         apiKey: apiKey,
         session: StubURLProtocol.makeSession(),
@@ -49,8 +49,8 @@ private func requestQuestion(_ question: Question) async throws -> [String: Any]
     return try #require(questions["0"])
 }
 
-@Suite("JevDecisionModel")
-struct JevDecisionModelTests {
+@Suite("SystemOneDecisionModel.jev")
+struct SystemOneJevTests {
     @Test func sendsRequestAndDecodesAnswer() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: okResponse)
@@ -318,7 +318,7 @@ struct JevDecisionModelTests {
             headers: ["Retry-After": "1", "X-Attempt": "final"]
         )
         host.enqueue(json: okResponse)
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 0.001),
             maximumInterval: 0.001,
             maximumRetries: 2
@@ -352,7 +352,7 @@ struct JevDecisionModelTests {
         ]
     )
     func retriesTheSameStatusCodesAsVersionZeroNine(retryableStatusCodes: Set<Int>) async throws {
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 60),
             maximumInterval: 0.001,
             maximumRetries: 1,
@@ -422,7 +422,7 @@ struct JevDecisionModelTests {
         host.enqueue(json: okResponse)
         host.enqueue(json: "{}", statusCode: 429)
         host.enqueue(json: okResponse)
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 0),
             maximumRetries: 1
         )
@@ -456,7 +456,7 @@ struct JevDecisionModelTests {
         let host = StubURLProtocol.Host()
         host.enqueue(json: "{}", statusCode: 502)
         host.enqueue(json: okResponse)
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 0),
             maximumRetries: 1,
             retryableStatusCodes: [502]
@@ -475,7 +475,7 @@ struct JevDecisionModelTests {
         let host = StubURLProtocol.Host()
         host.enqueue(json: "{}", statusCode: 429, headers: ["Retry-After": "0"])
         host.enqueue(json: okResponse)
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 60),
             maximumRetries: 1
         )
@@ -497,7 +497,7 @@ struct JevDecisionModelTests {
             headers: ["Retry-After": "Wed, 21 Oct 2015 07:27:00 GMT"]
         )
         host.enqueue(json: okResponse)
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 60),
             maximumRetries: 1
         )
@@ -563,7 +563,7 @@ struct JevDecisionModelTests {
     @Test func cancellationStopsRetryBackoff() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: "{}", statusCode: 429, headers: ["Retry-After": "10"])
-        let policy = JevDecisionModel.RetryPolicy(
+        let policy = RetryPolicy(
             strategy: .constant(duration: 10),
             maximumInterval: 10,
             maximumRetries: 3
@@ -591,15 +591,19 @@ struct JevDecisionModelTests {
 
     @Test func environmentKeyPrefersTypesafeAIVariable() {
         #expect(
-            JevDecisionModel.environmentAPIKey(from: ["TYPESAFE_AI_API_KEY": "a", "TYPESAFE_API_KEY": "b"]) == "a"
+            SystemOneDecisionModel.jevEnvironmentAPIKey(from: ["TYPESAFE_AI_API_KEY": "a", "TYPESAFE_API_KEY": "b"])
+                == "a"
         )
-        #expect(JevDecisionModel.environmentAPIKey(from: ["TYPESAFE_API_KEY": "b"]) == "b")
-        #expect(JevDecisionModel.environmentAPIKey(from: ["TYPESAFE_AI_API_KEY": " ", "TYPESAFE_API_KEY": "b"]) == "b")
-        #expect(JevDecisionModel.environmentAPIKey(from: [:]) == nil)
+        #expect(SystemOneDecisionModel.jevEnvironmentAPIKey(from: ["TYPESAFE_API_KEY": "b"]) == "b")
+        #expect(
+            SystemOneDecisionModel.jevEnvironmentAPIKey(from: ["TYPESAFE_AI_API_KEY": " ", "TYPESAFE_API_KEY": "b"])
+                == "b"
+        )
+        #expect(SystemOneDecisionModel.jevEnvironmentAPIKey(from: [:]) == nil)
     }
 
     @Test func descriptionOmitsAPIKey() {
-        let model = JevDecisionModel(apiKey: "secret-value")
+        let model = SystemOneDecisionModel.jev(apiKey: "secret-value")
         #expect(!String(describing: model).contains("secret-value"))
         #expect(!String(reflecting: model).contains("secret-value"))
     }

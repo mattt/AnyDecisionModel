@@ -10,8 +10,6 @@ import Testing
 /// A remote backend whose request body the wire format tests record.
 enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
     case systemOne
-    case jevFactory
-    case ollamaFactory
     case jev
     case ollama
     case gemini
@@ -23,19 +21,15 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         switch self {
         case .systemOne:
             return try SystemOneDecisionModel(baseURL: host.baseURL, modelID: "my-model", session: session)
-        case .jevFactory:
+        case .jev:
             return SystemOneDecisionModel.jev(baseURL: host.baseURL, apiKey: "test-key", session: session)
-        case .ollamaFactory:
+        case .ollama:
             return SystemOneDecisionModel.ollama(
                 modelID: "nimble",
                 baseURL: host.baseURL,
                 apiKey: nil,
                 session: session
             )
-        case .jev:
-            return JevDecisionModel(baseURL: host.baseURL, apiKey: "test-key", session: session)
-        case .ollama:
-            return OllamaDecisionModel(modelID: "nimble", baseURL: host.baseURL, session: session)
         case .gemini:
             return GeminiDecisionModel(baseURL: host.baseURL, apiKey: "test-key", session: session)
         }
@@ -68,9 +62,9 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         switch self {
         case .systemOne:
             expected = #"{"model":"my-model","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
-        case .jevFactory, .jev:
+        case .jev:
             expected = #"{"model":"jev-latest","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
-        case .ollamaFactory, .ollama:
+        case .ollama:
             expected = #"{"model":"nimble","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
         case .gemini:
             expected = #"{"input":"The checkout is down.","model":"gemini-decision-2","questions":\#(geminiQuestions)}"#
