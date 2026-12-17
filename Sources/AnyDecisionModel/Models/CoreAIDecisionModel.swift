@@ -256,6 +256,38 @@ import Foundation
             return tokenMap.map { ids in ids.map { Double(logits[$0]) - normalizer } }
         }
 
+        /// Scores each question in order and returns a decision for each.
+        ///
+        /// An ``DecisionError/Kind/invalidResponse`` error for the question being scored,
+        /// such as missing logits or too few logits for its answer tokens,
+        /// fails only that question's decision,
+        /// and scoring continues with the next question.
+        /// Every other error throws,
+        /// including cancellation, an unsupported question,
+        /// and an error that does not name the question.
+        ///
+        /// - Parameters:
+        ///   - count: The number of questions.
+        ///   - score: A closure that scores the question at an index
+        ///     and returns its answer and diagnostics.
+        static func decisions(
+            count: Int,
+            isolation: isolated (any Actor)? = #isolation,
+            score: (Int) async throws -> (Answer, DecisionSession.Diagnostics)
+        ) async throws -> [DecisionSession.Decision] {
+            var decisions: [DecisionSession.Decision] = []
+            for index in 0 ..< count {
+                do {
+                    let (answer, diagnostics) = try await score(index)
+                    decisions.append(DecisionSession.Decision(.success(answer), diagnostics: diagnostics))
+                } catch let error as DecisionError where error.kind == .invalidResponse && error.questionIndex == index
+                {
+                    decisions.append(DecisionSession.Decision(.failure(error)))
+                }
+            }
+            return decisions
+        }
+
         private func closedThinkTokens(tokenizer: any Tokenizer) -> [Int] {
             guard let opening = tokenizer.convertTokenToId("<think>"),
                 let closing = tokenizer.convertTokenToId("</think>")
@@ -409,11 +441,13 @@ import Foundation
                 try await preparePrefix(for: state, decider: decider, fill: prefixState != state)
             }
 
-            var answers: [Answer] = []
-            var diagnostics: [DecisionSession.Diagnostics] = []
+            // The input counts include every prompt that the engine read,
+            // including the prompts of a question that fails later.
             var inputTokenCount = 0
+            var cachedInputTokenCount = 0
 
-            for (index, plan) in plans.enumerated() {
+            let decisions = try await CoreAIDecisionModel.decisions(count: plans.count) { index in
+                let plan = plans[index]
                 let isBinary = if case .binary = plan.question { true } else { false }
                 var totals = [Double](repeating: 0, count: plan.tokenMap.count)
                 var mass = 0.0
@@ -434,6 +468,8 @@ import Foundation
                     var elapsed = start.duration(to: .now)
 
                     let logits = try await self.logits(for: tokens, decider: decider, index: index)
+                    inputTokenCount += tokens.count
+                    cachedInputTokenCount += logits.timing.reusedTokens
                     let readStart = ContinuousClock.now
                     let tokenLogProbabilities = try CoreAIDecisionModel.tokenLogProbabilities(
                         logits.values,
@@ -452,13 +488,12 @@ import Foundation
                     mass += allowedMass / Double(plan.rotations.count)
                     cachedTokenCount += logits.timing.reusedTokens
                     evaluatedTokenCount += logits.timing.processedTokens
-                    inputTokenCount += tokens.count
                     elapsed += readStart.duration(to: .now)
                     duration += elapsed + .seconds(logits.timing.seconds)
                 }
 
-                answers.append(TokenScoring.answer(for: plan.question, probabilities: totals))
-                diagnostics.append(
+                return (
+                    TokenScoring.answer(for: plan.question, probabilities: totals),
                     DecisionSession.Diagnostics(
                         allowedAnswerMass: mass,
                         cachedTokenCount: cachedTokenCount,
@@ -470,12 +505,11 @@ import Foundation
 
             return DecisionSession.Response(
                 modelID: model.modelID,
-                answers: answers,
-                diagnostics: diagnostics,
+                decisions: decisions,
                 usage: DecisionSession.Usage(
                     inputTokenCount: inputTokenCount,
                     outputTokenCount: 0,
-                    cachedInputTokenCount: diagnostics.reduce(0) { $0 + ($1.cachedTokenCount ?? 0) }
+                    cachedInputTokenCount: cachedInputTokenCount
                 )
             )
         }

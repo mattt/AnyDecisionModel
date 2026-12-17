@@ -104,6 +104,79 @@ import Testing
         }
 
         @available(macOS 27, iOS 27, *)
+        @Test func logitsErrorFailsOnlyItsQuestion() async throws {
+            let scored = LockedState<[Int]>([])
+            let decisions = try await CoreAIDecisionModel.decisions(count: 3) { index in
+                scored.withLock { $0.append(index) }
+                if index == 1 {
+                    throw decisionError(for: CoreAIKit.DecisionError.noLogits, index: index)
+                }
+                return (
+                    .binary(Binary(probability: 0.25 * Double(index + 1))),
+                    DecisionSession.Diagnostics(evaluatedTokenCount: index + 1)
+                )
+            }
+
+            #expect(scored.withLock { $0 } == [0, 1, 2])
+            #expect(decisions.count == 3)
+            #expect(try decisions[0].answer == .binary(Binary(probability: 0.25)))
+            #expect(decisions[0].diagnostics == DecisionSession.Diagnostics(evaluatedTokenCount: 1))
+            expectDecisionError(.invalidResponse("The engine returned no logits.", questionIndex: 1)) {
+                try decisions[1].answer
+            }
+            #expect(decisions[1].diagnostics == nil)
+            #expect(try decisions[2].answer == .binary(Binary(probability: 0.75)))
+        }
+
+        @available(macOS 27, iOS 27, *)
+        @Test func tooFewLogitsFailsOnlyItsQuestion() async throws {
+            let decisions = try await CoreAIDecisionModel.decisions(count: 2) { index in
+                let tokenMap = index == 0 ? [[0], [1]] : [[0], [2]]
+                let values = try CoreAIDecisionModel.tokenLogProbabilities([0, 1], tokenMap: tokenMap, index: index)
+                return (
+                    .binary(Binary(probability: exp(values[0][0]))),
+                    DecisionSession.Diagnostics()
+                )
+            }
+
+            #expect(throws: Never.self) { try decisions[0].answer }
+            expectDecisionError(
+                .invalidResponse(
+                    "The engine returned 2 logits, fewer than the answer token IDs need.",
+                    questionIndex: 1
+                )
+            ) {
+                try decisions[1].answer
+            }
+        }
+
+        @available(macOS 27, iOS 27, *)
+        @Test func otherScoringErrorsStillThrow() async {
+            let failures: [any Error] = [
+                CancellationError(),
+                AnyDecisionModel.DecisionError.unsupportedQuestion(index: 1, reason: "Too long."),
+                AnyDecisionModel.DecisionError.modelUnavailable("The engine stopped."),
+                // An invalid response that names no question concerns the engine, not one question.
+                AnyDecisionModel.DecisionError.invalidResponse("The engine returned no logits."),
+                // An invalid response for another question is not this question's failure.
+                AnyDecisionModel.DecisionError.invalidResponse("x", questionIndex: 0),
+            ]
+            for failure in failures {
+                let scored = LockedState<[Int]>([])
+                await #expect {
+                    try await CoreAIDecisionModel.decisions(count: 3) { index in
+                        scored.withLock { $0.append(index) }
+                        if index == 1 { throw failure }
+                        return (.binary(Binary(probability: 0.5)), DecisionSession.Diagnostics())
+                    }
+                } throws: { error in
+                    String(describing: error) == String(describing: failure)
+                }
+                #expect(scored.withLock { $0 } == [0, 1])
+            }
+        }
+
+        @available(macOS 27, iOS 27, *)
         @Test func kitErrorsMapToDecisionErrors() {
             let tooLong = CoreAIKit.DecisionError.promptTooLong(tokens: 9000, max: 8191)
             #expect(
