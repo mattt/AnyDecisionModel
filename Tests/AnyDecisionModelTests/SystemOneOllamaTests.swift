@@ -12,8 +12,8 @@ private func makeModel(
     apiKey: String? = nil,
     modelID: String = "nimble",
     keepAlive: TimeInterval? = nil
-) -> OllamaDecisionModel {
-    OllamaDecisionModel(
+) -> SystemOneDecisionModel {
+    SystemOneDecisionModel.ollama(
         modelID: modelID,
         baseURL: host.baseURL,
         apiKey: apiKey,
@@ -27,8 +27,8 @@ private func requestBody(_ host: StubURLProtocol.Host) throws -> [String: Any] {
     return try #require(try JSONSerialization.jsonObject(with: recorded.body) as? [String: Any])
 }
 
-@Suite("OllamaDecisionModel")
-struct OllamaDecisionModelTests {
+@Suite("SystemOneDecisionModel.ollama")
+struct SystemOneOllamaTests {
     @Test func sendsRequestAndDecodesAnswers() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
@@ -141,9 +141,9 @@ struct OllamaDecisionModelTests {
     }
 
     @Test func environmentAPIKey() {
-        #expect(OllamaDecisionModel.environmentAPIKey(from: ["OLLAMA_API_KEY": " abc "]) == "abc")
-        #expect(OllamaDecisionModel.environmentAPIKey(from: ["OLLAMA_API_KEY": "  "]) == nil)
-        #expect(OllamaDecisionModel.environmentAPIKey(from: [:]) == nil)
+        #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: ["OLLAMA_API_KEY": " abc "]) == "abc")
+        #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: ["OLLAMA_API_KEY": "  "]) == nil)
+        #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: [:]) == nil)
     }
 
     @Test func errorResponse() async throws {

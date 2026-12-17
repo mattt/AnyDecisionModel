@@ -1026,26 +1026,12 @@ Every `SystemOneDecisionModel` reads the same request options,
 so put a field that belongs to one server, such as provider routing, on the model.
 The model retries like the Jev model; pass `retryPolicy: .never` to disable retries.
 
-#### Migrating from `JevDecisionModel` and `OllamaDecisionModel`
+#### Migrating `JevDecisionModel` and `OllamaDecisionModel` from version 0.11
 
-Version 0.11 deprecates `JevDecisionModel` and `OllamaDecisionModel`,
-and version 1.0 removes them.
-`SystemOneDecisionModel.jev(…)` and `SystemOneDecisionModel.ollama(…)`
-take the same arguments and send the same requests:
-
-```swift
-// Before
-let jev = JevDecisionModel(modelID: "jev-latest")
-let ollama = OllamaDecisionModel(modelID: "nimble", keepAlive: 300)
-
-// After
-let jev = SystemOneDecisionModel.jev(modelID: "jev-latest")
-let ollama = SystemOneDecisionModel.ollama(modelID: "nimble", keepAlive: 300)
-```
-
-The returned models read request options for `SystemOneDecisionModel`,
-which the deprecated types ignore.
-Version 1.0 also removes the types' `defaultBaseURL` and `environmentAPIKey(from:)`.
+Version 1.0 removes `JevDecisionModel` and `OllamaDecisionModel`.
+Call `SystemOneDecisionModel.jev(…)` or `SystemOneDecisionModel.ollama(…)`
+with the same arguments; they send the same requests.
+The returned models also read request options for `SystemOneDecisionModel`.
 To read an API key yourself,
 read `TYPESAFE_AI_API_KEY` (or `TYPESAFE_API_KEY`) for Jev
 and `OLLAMA_API_KEY` for Ollama.

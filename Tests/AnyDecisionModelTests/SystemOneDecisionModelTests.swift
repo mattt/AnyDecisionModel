@@ -705,28 +705,28 @@ struct SystemOneDecisionModelTests {
 
     // MARK: - Configurations
 
-    @Test func jevFactoryMatchesJevDecisionModel() {
+    @Test func jevFactoryConfiguration() {
         let model = SystemOneDecisionModel.jev(apiKey: "key")
-        #expect(model.baseURL == JevDecisionModel.defaultBaseURL)
+        #expect(model.baseURL == URL(string: "https://api.typesafe.ai"))
         #expect(model.path == "v1/systemone")
         #expect(model.modelID == "jev-latest")
         #expect(model.headers.isEmpty)
         #expect(model.extraBody.isEmpty)
         #expect(model.retryPolicy == .default)
         #expect(model.requiresAPIKey)
-        #expect(model.capabilities == JevDecisionModel(apiKey: "key").capabilities)
+        #expect(model.capabilities == DecisionCapabilities())
     }
 
-    @Test func ollamaFactoryMatchesOllamaDecisionModel() {
+    @Test func ollamaFactoryConfiguration() {
         let model = SystemOneDecisionModel.ollama(modelID: "nimble", apiKey: nil)
-        #expect(model.baseURL == OllamaDecisionModel.defaultBaseURL)
+        #expect(model.baseURL == URL(string: "http://localhost:11434"))
         #expect(model.path == "v1/systemone")
         #expect(model.modelID == "nimble")
         #expect(model.headers.isEmpty)
         #expect(model.extraBody.isEmpty)
         #expect(model.retryPolicy == .never)
         #expect(!model.requiresAPIKey)
-        #expect(model.capabilities == OllamaDecisionModel(modelID: "nimble", apiKey: nil).capabilities)
+        #expect(model.capabilities == DecisionCapabilities(probabilitySource: .unspecified))
 
         let keptAlive = SystemOneDecisionModel.ollama(modelID: "nimble", apiKey: nil, keepAlive: -1)
         #expect(keptAlive.extraBody == ["keep_alive": -1])
@@ -765,77 +765,6 @@ struct SystemOneDecisionModelTests {
         #expect(host.recorded.count == 1)
     }
 
-    static let batches: [(DecisionState, [Question])] = [
-        ("A 6 sided die rolled a 3.", [.binary(instructions: "Is the number odd?")]),
-        (
-            "Ticket: \"refund\" / urgent ✓",
-            [
-                .binary(
-                    instructions: "Is it urgent?",
-                    criteria: BinaryCriteria(whenTrue: "needs action today", whenFalse: "can wait")
-                ),
-                .choice(
-                    instructions: "Which team?",
-                    options: [
-                        ChoiceOption("billing", description: "payments"),
-                        ChoiceOption("sales"),
-                        ChoiceOption("bug", description: "errors"),
-                    ]
-                ),
-            ]
-        ),
-        (
-            .json(["id": 7, "tags": ["a", "b"], "customer": ["tier": "gold", "since": 2019]]),
-            [
-                .score(instructions: "How urgent?", levels: ["Routine", "Soon", "Immediate"]),
-                .binary(instructions: "A?"),
-                .binary(instructions: "B?"),
-            ]
-        ),
-    ]
-
-    @Test(arguments: 0 ..< batches.count)
-    func jevFactorySendsSameBytesAsJevDecisionModel(index: Int) async throws {
-        let (state, questions) = Self.batches[index]
-        let named = try await record(questions, about: state) { host in
-            JevDecisionModel(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession())
-        }
-        let factory = try await record(questions, about: state) { host in
-            SystemOneDecisionModel.jev(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession())
-        }
-
-        #expect(named.body == factory.body)
-        #expect(named.headers == factory.headers)
-        #expect(named.url?.path == factory.url?.path)
-    }
-
-    @Test(arguments: 0 ..< batches.count, [nil, 0, 300, -1, 0.5] as [TimeInterval?])
-    func ollamaFactorySendsSameBytesAsOllamaDecisionModel(index: Int, keepAlive: TimeInterval?) async throws {
-        let (state, questions) = Self.batches[index]
-        let named = try await record(questions, about: state) { host in
-            OllamaDecisionModel(
-                modelID: "nimble",
-                baseURL: host.baseURL,
-                apiKey: "key",
-                keepAlive: keepAlive,
-                session: StubURLProtocol.makeSession()
-            )
-        }
-        let factory = try await record(questions, about: state) { host in
-            SystemOneDecisionModel.ollama(
-                modelID: "nimble",
-                baseURL: host.baseURL,
-                apiKey: "key",
-                keepAlive: keepAlive,
-                session: StubURLProtocol.makeSession()
-            )
-        }
-
-        #expect(named.body == factory.body)
-        #expect(named.headers == factory.headers)
-        #expect(named.url?.path == factory.url?.path)
-    }
-
     // MARK: - Fixtures
 
     // These requests are written by hand from version 0.8's Jev and Ollama backends,
@@ -850,29 +779,27 @@ struct SystemOneDecisionModelTests {
         Dictionary(uniqueKeysWithValues: recorded.headers.map { ($0.key.lowercased(), $0.value) })
     }
 
-    /// Records one request from each model builder
+    /// Records one request from a model
     /// and checks its URL, headers, and body bytes.
     private func expectRequest(
         _ questions: [Question],
         about state: DecisionState,
-        from builders: [(StubURLProtocol.Host) -> any DecisionModel],
+        from build: (StubURLProtocol.Host) -> any DecisionModel,
         headers expectedHeaders: [String: String],
         body expectedBody: String
     ) async throws {
-        for build in builders {
-            let host = StubURLProtocol.Host()
-            host.enqueue(json: #"{"model": "m", "answers": {}}"#)
-            _ = try? await DecisionSession(model: build(host), state: state).decide(questions)
-            let recorded = try #require(host.recorded.first)
-            #expect(recorded.url?.absoluteString == "https://\(host.name)/v1/systemone")
-            // URLSession adds `Content-Length` for the body that the model sets.
-            var headers = lowercasedHeaders(recorded)
-            if let length = headers.removeValue(forKey: "content-length") {
-                #expect(length == String(recorded.body.count))
-            }
-            #expect(headers == expectedHeaders)
-            #expect(String(decoding: recorded.body, as: UTF8.self) == expectedBody)
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {}}"#)
+        _ = try? await DecisionSession(model: build(host), state: state).decide(questions)
+        let recorded = try #require(host.recorded.first)
+        #expect(recorded.url?.absoluteString == "https://\(host.name)/v1/systemone")
+        // URLSession adds `Content-Length` for the body that the model sets.
+        var headers = lowercasedHeaders(recorded)
+        if let length = headers.removeValue(forKey: "content-length") {
+            #expect(length == String(recorded.body.count))
         }
+        #expect(headers == expectedHeaders)
+        #expect(String(decoding: recorded.body, as: UTF8.self) == expectedBody)
     }
 
     @Test func jevRequestMatchesFixture() async throws {
@@ -889,16 +816,13 @@ struct SystemOneDecisionModelTests {
                 .score(instructions: "How urgent?", levels: ["Low", "High"]),
             ],
             about: "Refund / urgent",
-            from: [
-                { JevDecisionModel(baseURL: $0.baseURL, apiKey: "test-key", session: StubURLProtocol.makeSession()) },
-                {
-                    SystemOneDecisionModel.jev(
-                        baseURL: $0.baseURL,
-                        apiKey: "test-key",
-                        session: StubURLProtocol.makeSession()
-                    )
-                },
-            ],
+            from: {
+                SystemOneDecisionModel.jev(
+                    baseURL: $0.baseURL,
+                    apiKey: "test-key",
+                    session: StubURLProtocol.makeSession()
+                )
+            },
             headers: [
                 "accept": "application/json",
                 "authorization": "Bearer test-key",
@@ -916,26 +840,15 @@ struct SystemOneDecisionModelTests {
         try await expectRequest(
             [.binary(instructions: "Is this urgent?")],
             about: .json(["id": 7, "tier": "gold"]),
-            from: [
-                {
-                    OllamaDecisionModel(
-                        modelID: "nimble",
-                        baseURL: $0.baseURL,
-                        apiKey: nil,
-                        keepAlive: 300,
-                        session: StubURLProtocol.makeSession()
-                    )
-                },
-                {
-                    SystemOneDecisionModel.ollama(
-                        modelID: "nimble",
-                        baseURL: $0.baseURL,
-                        apiKey: nil,
-                        keepAlive: 300,
-                        session: StubURLProtocol.makeSession()
-                    )
-                },
-            ],
+            from: {
+                SystemOneDecisionModel.ollama(
+                    modelID: "nimble",
+                    baseURL: $0.baseURL,
+                    apiKey: nil,
+                    keepAlive: 300,
+                    session: StubURLProtocol.makeSession()
+                )
+            },
             headers: [
                 "accept": "application/json",
                 "content-type": "application/json",
@@ -950,26 +863,15 @@ struct SystemOneDecisionModelTests {
         try await expectRequest(
             [.score(instructions: "How urgent?", levels: ["Low", "High"])],
             about: "ticket",
-            from: [
-                {
-                    OllamaDecisionModel(
-                        modelID: "clef:cloud",
-                        baseURL: $0.baseURL,
-                        apiKey: "ollama-key",
-                        keepAlive: 0.5,
-                        session: StubURLProtocol.makeSession()
-                    )
-                },
-                {
-                    SystemOneDecisionModel.ollama(
-                        modelID: "clef:cloud",
-                        baseURL: $0.baseURL,
-                        apiKey: "ollama-key",
-                        keepAlive: 0.5,
-                        session: StubURLProtocol.makeSession()
-                    )
-                },
-            ],
+            from: {
+                SystemOneDecisionModel.ollama(
+                    modelID: "clef:cloud",
+                    baseURL: $0.baseURL,
+                    apiKey: "ollama-key",
+                    keepAlive: 0.5,
+                    session: StubURLProtocol.makeSession()
+                )
+            },
             headers: [
                 "accept": "application/json",
                 "authorization": "Bearer ollama-key",
@@ -1117,33 +1019,6 @@ extension SystemOneDecisionModelTests {
         #expect(withOptions.headers == plain.headers)
     }
 
-    @Test(arguments: 0 ..< batches.count)
-    func jevAndOllamaIgnoreSystemOneRequestOptions(index: Int) async throws {
-        let (state, questions) = Self.batches[index]
-        let options = systemOneOptions(extraBody: ["seed": 1], extraHeaders: ["X-Title": "Example"])
-        let builders: [(StubURLProtocol.Host) -> any DecisionModel] = [
-            { host in JevDecisionModel(baseURL: host.baseURL, apiKey: "key", session: StubURLProtocol.makeSession()) },
-            { host in
-                OllamaDecisionModel(
-                    modelID: "nimble",
-                    baseURL: host.baseURL,
-                    apiKey: "key",
-                    keepAlive: 300,
-                    session: StubURLProtocol.makeSession()
-                )
-            },
-        ]
-        for build in builders {
-            let plain = try await record(questions, about: state, with: build)
-            let host = StubURLProtocol.Host()
-            host.enqueue(json: #"{"model": "m", "answers": {}}"#)
-            _ = try? await DecisionSession(model: build(host), state: state, options: options).decide(questions)
-            let withOptions = try #require(host.recorded.first)
-
-            #expect(withOptions.body == plain.body)
-            #expect(withOptions.headers == plain.headers)
-        }
-    }
 }
 
 // MARK: - Images
@@ -1451,7 +1326,9 @@ struct SystemOneDecisionModelImageTests {
     @Test func jevAndOllamaSendNoImages() {
         #expect(SystemOneDecisionModel.jev(apiKey: "key").imageEncoding == nil)
         #expect(SystemOneDecisionModel.ollama(modelID: "nimble", apiKey: nil).imageEncoding == nil)
-        #expect(JevDecisionModel(apiKey: "key").capabilities.supportedAttachmentKinds.isEmpty)
-        #expect(OllamaDecisionModel(modelID: "nimble", apiKey: nil).capabilities.supportedAttachmentKinds.isEmpty)
+        #expect(SystemOneDecisionModel.jev(apiKey: "key").capabilities.supportedAttachmentKinds.isEmpty)
+        #expect(
+            SystemOneDecisionModel.ollama(modelID: "nimble", apiKey: nil).capabilities.supportedAttachmentKinds.isEmpty
+        )
     }
 }
