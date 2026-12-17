@@ -7,14 +7,24 @@ import Testing
     import FoundationNetworking
 #endif
 
+private let fastRetries = RetryPolicy(
+    strategy: .constant(duration: 0.001),
+    maximumInterval: 0.01,
+    maximumRetries: 3
+)
+
+private let predicateResponse = #"{"answers": {"0": {"type": "noul", "noul": 0.75, "confidence": 0.75}}}"#
+
 private func makeModel(
     _ host: StubURLProtocol.Host,
-    apiKey: String? = "test-key"
+    apiKey: String? = "test-key",
+    retryPolicy: RetryPolicy = fastRetries
 ) -> GeminiDecisionModel {
     GeminiDecisionModel(
         baseURL: host.baseURL,
         apiKey: apiKey,
-        session: StubURLProtocol.makeSession()
+        session: StubURLProtocol.makeSession(),
+        retryPolicy: retryPolicy
     )
 }
 
@@ -509,7 +519,8 @@ struct GeminiDecisionModelTests {
             statusCode: statusCode,
             headers: ["X-Request-Id": "abc"]
         )
-        let session = DecisionSession(model: makeModel(host), state: "state")
+        // This test checks how each status maps to an error, so it turns retries off.
+        let session = DecisionSession(model: makeModel(host, retryPolicy: .never), state: "state")
 
         do {
             _ = try await session.probability(of: "Question?")
@@ -607,6 +618,155 @@ struct GeminiDecisionModelTests {
             _ = try await session.probability(of: "Question?")
         }
         #expect(host.recorded.isEmpty)
+    }
+
+    // MARK: - Retries
+
+    @Test(arguments: [429, 503, 529])
+    func retriesEligibleStatusCodes(statusCode: Int) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"error": {"code": \#(statusCode), "message": "Try again later."}}"#,
+            statusCode: statusCode
+        )
+        host.enqueue(json: predicateResponse)
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        let probability = try await session.probability(of: "Question?")
+
+        #expect(probability == 0.75)
+        #expect(host.recorded.count == 2)
+        #expect(host.recorded.map(\.body) == [host.recorded[0].body, host.recorded[0].body])
+    }
+
+    @Test(arguments: [400, 401, 500])
+    func ineligibleStatusCodesAreNotRetried(statusCode: Int) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"error": {"code": \#(statusCode), "message": "No."}}"#,
+            statusCode: statusCode
+        )
+        host.enqueue(json: predicateResponse)
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        do {
+            _ = try await session.probability(of: "Question?")
+            Issue.record("Expected an error.")
+        } catch let error as DecisionError {
+            #expect(error.response?.status.code == statusCode)
+        }
+        #expect(host.recorded.count == 1)
+    }
+
+    @Test func blockedInputIsNotRetried() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"error": {"code": "safety", "message": "Blocked."}}"#,
+            statusCode: 400
+        )
+        host.enqueue(json: predicateResponse)
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        do {
+            _ = try await session.probability(of: "Question?")
+            Issue.record("Expected an error.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .guardrailViolation)
+        }
+        #expect(host.recorded.count == 1)
+    }
+
+    @Test func retryAfterReplacesGeneratedDelay() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: "{}", statusCode: 429, headers: ["Retry-After": "0"])
+        host.enqueue(json: predicateResponse)
+        // The generated delay is a minute,
+        // and the policy's 60-second limit leaves it unchanged,
+        // so the test finishes quickly
+        // only if the zero-second `Retry-After` value replaces it.
+        let policy = RetryPolicy(
+            strategy: .constant(duration: 60),
+            maximumInterval: 60,
+            maximumRetries: 1
+        )
+        let session = DecisionSession(model: makeModel(host, retryPolicy: policy), state: "state")
+
+        let start = ContinuousClock.now
+        let probability = try await session.probability(of: "Question?")
+
+        #expect(probability == 0.75)
+        #expect(host.recorded.count == 2)
+        #expect(ContinuousClock.now - start < .seconds(30))
+    }
+
+    @Test func lastRetryableErrorIsThrown() async throws {
+        let host = StubURLProtocol.Host()
+        for attempt in 1 ... 4 {
+            host.enqueue(
+                json: "{}",
+                statusCode: 503,
+                headers: ["Retry-After": "0", "X-Attempt": "\(attempt)"]
+            )
+        }
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        do {
+            _ = try await session.probability(of: "Question?")
+            Issue.record("Expected an error.")
+        } catch let error as DecisionError {
+            #expect(error.response?.status.code == 503)
+            #expect(error.header("x-attempt") == "4")
+        }
+        #expect(host.recorded.count == 4)
+    }
+
+    @Test func neverPolicyDoesNotRetry() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"error": {"code": 429, "message": "Slow down."}}"#,
+            statusCode: 429,
+            headers: ["Retry-After": "7"]
+        )
+        host.enqueue(json: predicateResponse)
+        let session = DecisionSession(model: makeModel(host, retryPolicy: .never), state: "state")
+
+        do {
+            _ = try await session.probability(of: "Question?")
+            Issue.record("Expected an error.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .rateLimited)
+            #expect(error.retryAfter == .seconds(7))
+        }
+        #expect(host.recorded.count == 1)
+    }
+
+    @Test func cancellationStopsRetryBackoff() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: "{}", statusCode: 503, headers: ["Retry-After": "10"])
+        host.enqueue(json: predicateResponse)
+        let policy = RetryPolicy(
+            strategy: .constant(duration: 10),
+            maximumInterval: 10,
+            maximumRetries: 3
+        )
+        let session = DecisionSession(model: makeModel(host, retryPolicy: policy), state: "state")
+
+        let task = Task { try await session.probability(of: "Question?") }
+        try await host.waitForRequests()
+        // The stub answers the first request at once with a 503,
+        // so after this short pause the model is usually in its 10-second backoff.
+        // If the runner is slow and the request is still in flight,
+        // cancellation stops it there, and the test still passes.
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        await #expect {
+            _ = try await task.value
+        } throws: { error in
+            // A cancelled backoff throws `CancellationError`;
+            // a request still in flight throws the URL session's `URLError`.
+            error is CancellationError || (error as? URLError)?.code == .cancelled
+        }
+        #expect(host.recorded.count == 1)
     }
 
     // MARK: - Limits
@@ -1067,6 +1227,11 @@ struct GeminiDecisionModelTests {
         #expect(model.modelID == "gemini-decision-2")
         #expect(GeminiDecisionModel.defaultModelID == "gemini-decision-2")
         #expect(model.baseURL == URL(string: "https://generativelanguage.googleapis.com")!)
+    }
+
+    @Test func retryPolicyDefaultsToDefault() {
+        #expect(GeminiDecisionModel(apiKey: "key").retryPolicy == .default)
+        #expect(GeminiDecisionModel(apiKey: "key", retryPolicy: .never).retryPolicy == .never)
     }
 }
 

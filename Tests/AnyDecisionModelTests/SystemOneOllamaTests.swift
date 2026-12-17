@@ -11,14 +11,26 @@ private func makeModel(
     _ host: StubURLProtocol.Host,
     apiKey: String? = nil,
     modelID: String = "nimble",
-    keepAlive: TimeInterval? = nil
+    keepAlive: TimeInterval? = nil,
+    retryPolicy: RetryPolicy? = nil
 ) -> SystemOneDecisionModel {
-    SystemOneDecisionModel.ollama(
+    guard let retryPolicy else {
+        // Leave the argument out, so the tests use the factory's default.
+        return SystemOneDecisionModel.ollama(
+            modelID: modelID,
+            baseURL: host.baseURL,
+            apiKey: apiKey,
+            keepAlive: keepAlive,
+            session: StubURLProtocol.makeSession()
+        )
+    }
+    return SystemOneDecisionModel.ollama(
         modelID: modelID,
         baseURL: host.baseURL,
         apiKey: apiKey,
         keepAlive: keepAlive,
-        session: StubURLProtocol.makeSession()
+        session: StubURLProtocol.makeSession(),
+        retryPolicy: retryPolicy
     )
 }
 
@@ -171,6 +183,38 @@ struct SystemOneOllamaTests {
             #expect(error.response?.status.code == 404)
             #expect(error.bodyText?.contains("not found") == true)
         }
+    }
+
+    @Test func defaultDoesNotRetry() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"error": "server busy"}"#, statusCode: 503, headers: ["Retry-After": "0"])
+        host.enqueue(json: #"{"model": "nimble", "answers": {}}"#)
+        let model = makeModel(host)
+        #expect(model.retryPolicy == .never)
+        let session = DecisionSession(model: model, state: "ticket")
+
+        do {
+            _ = try await session.probability(of: "Is this urgent?")
+            Issue.record("Expected the request to fail.")
+        } catch let error as DecisionError {
+            #expect(error.response?.status.code == 503)
+        }
+        #expect(host.recorded.count == 1)
+    }
+
+    @Test func retriesWithPolicy() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"error": "server busy"}"#, statusCode: 503, headers: ["Retry-After": "0"])
+        host.enqueue(
+            json: #"{"model": "nimble", "answers": {"0": {"type": "noul", "noul": 0.6}}}"#
+        )
+        let policy = RetryPolicy(strategy: .constant(duration: 0.001), maximumRetries: 1)
+        let session = DecisionSession(model: makeModel(host, retryPolicy: policy), state: "ticket")
+
+        let probability = try await session.probability(of: "Is this urgent?")
+
+        #expect(probability == 0.6)
+        #expect(host.recorded.count == 2)
     }
 
     @Test func missingAnswer() async throws {

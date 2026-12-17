@@ -967,6 +967,8 @@ For Ollama's cloud, set `OLLAMA_API_KEY` (or pass `apiKey:`)
 and point `baseURL:` at `https://ollama.com`,
 or add `:cloud` to the model name to go through a local server.
 Pass `keepAlive:` to control how long the model stays loaded, in seconds.
+The model does not retry failed requests by default;
+pass a `retryPolicy`, such as `.default`, to retry HTTP 429, 503, and 529.
 Ollama's probabilities and confidence values are returned unchanged.
 If the server rounds the probabilities,
 they can sum to slightly more or less than 1.
@@ -1259,7 +1261,9 @@ in `inputTokenCountsByModality`,
 keyed by the modality strings that Gemini sends, such as `text`, `image`, and `audio`.
 Gemini counts the tokens of a PDF document as `image`.
 The dictionary is empty if the counts are missing, malformed, or negative.
-The model does not retry failed requests.
+Failed requests with HTTP status 429, 503, or 529 are retried with the `retryPolicy`,
+which defaults to `RetryPolicy.default`;
+pass `retryPolicy: .never` to disable retries.
 
 ### OpenAI
 
