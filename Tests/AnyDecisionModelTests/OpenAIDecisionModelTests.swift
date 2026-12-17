@@ -250,6 +250,28 @@ struct OpenAIDecisionModelTests {
         #expect(text.hasPrefix(#"{"input":"a\nb","#))
     }
 
+    @Test func jsonThatCannotBeEncodedThrowsBeforeSending() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: response(predicateAnswer))
+        let session = DecisionSession(model: makeModel(host), state: .json([1, .number(.infinity)]))
+
+        do {
+            _ = try await session.decide([damaged])
+            Issue.record("Expected the request to fail.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .invalidRequest)
+            #expect(error.underlyingError is EncodingError)
+        }
+        #expect(host.recorded.isEmpty)
+    }
+
+    @Test func jsonStringIsSentAsItsText() async throws {
+        let string = try await requestText(state: .json(.string("true")), questions: [damaged])
+        let bool = try await requestText(state: .json(.bool(true)), questions: [damaged])
+        #expect(string.hasPrefix(#"{"input":"true","#))
+        #expect(string == bool)
+    }
+
     // MARK: - Recorded responses
 
     /// The questions of the request that produced the recorded response.

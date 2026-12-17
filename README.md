@@ -1304,8 +1304,12 @@ the model does not send them,
 and an answer with a Boolean value fails its decision with the kind `decodingError`.
 
 A text state is sent as the input string.
-A JSON object, or an array of JSON objects, is sent as an `input_json` part,
-and any other JSON value is sent as compact JSON text with sorted keys.
+A JSON object, or an array of JSON objects, is sent as an `input_json` part.
+A JSON string is sent as its text, without JSON quotes,
+so `.json(.string("true"))` and `.json(.bool(true))` send the same input.
+Any other JSON value is sent as compact JSON text with sorted keys.
+A JSON value that can't be encoded, such as a number that isn't finite,
+throws a `DecisionError` with the kind `invalidRequest` before any request is sent.
 To ask about images, pass a state of text and image segments:
 
 ```swift

@@ -25,7 +25,12 @@ import Foundation
 /// A text state, and a state of text segments only, is sent as the input string.
 /// A JSON object, or an array of JSON objects, is sent as an `input_json` part
 /// in one user message.
+/// A JSON string is sent as its text, without JSON quotes,
+/// so `.json(.string("true"))` and `.json(.bool(true))` send the same input.
 /// Any other JSON value is sent as compact JSON text with sorted keys.
+/// A JSON value that can't be encoded, such as a number that isn't finite,
+/// throws a ``DecisionError`` with the kind ``DecisionError/Kind/invalidRequest``
+/// before any request is sent.
 /// A ``DecisionState/segments(_:)`` state with images
 /// is sent as one user message with `input_text` and `input_image` parts, in order,
 /// with adjacent text segments joined by a newline.
@@ -259,6 +264,10 @@ public struct OpenAIDecisionModel: DecisionModel, CustomStringConvertible {
     }
 
     /// Returns the `input` field for a state.
+    ///
+    /// - Throws: ``DecisionError/unsupportedState(_:)`` for an attachment that the model can't send,
+    ///   or a ``DecisionError`` with the kind ``DecisionError/Kind/invalidRequest``
+    ///   for a JSON value that can't be encoded as text.
     static func input(_ state: DecisionState, imageDetail: ImageDetail?) throws -> JSONValue {
         switch state {
         case .json(let value) where acceptsInputJSON(value):
@@ -282,7 +291,13 @@ public struct OpenAIDecisionModel: DecisionModel, CustomStringConvertible {
                 }
             )
         default:
-            return .string(try state.textOrJSONValue().promptText)
+            // A value that can't be encoded must not be sent as an empty input.
+            let value = try state.textOrJSONValue()
+            do {
+                return .string(try value.encodedPromptText())
+            } catch {
+                throw DecisionError.encodingFailed(error)
+            }
         }
     }
 
