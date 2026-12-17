@@ -1,4 +1,5 @@
 import Foundation
+import HTTPTypes
 import Testing
 
 import AnyDecisionModel
@@ -155,6 +156,100 @@ struct DecisionResponseTests {
         let decision = DecisionSession.Decision(.success(.binary(Binary(probability: 0.5))))
         #expect(decision.id == "")
         #expect(decision.diagnostics == nil)
+    }
+
+    // MARK: Equality
+
+    private struct Cause: Error {
+        var detail: String
+    }
+
+    /// Returns a failed decision with an error that has every field set.
+    private func failed(
+        kind: DecisionError.Kind = .httpError,
+        message: String = "Failed.",
+        questionIndex: Int? = 1,
+        reason: String? = "safety",
+        status: HTTPResponse.Status = .badGateway,
+        body: String = "busy",
+        cause: String = "first"
+    ) -> DecisionSession.Decision {
+        DecisionSession.Decision(
+            .failure(
+                DecisionError(
+                    kind: kind,
+                    message: message,
+                    questionIndex: questionIndex,
+                    reason: reason,
+                    response: HTTPResponse(status: status),
+                    body: Data(body.utf8),
+                    underlyingError: Cause(detail: cause)
+                )
+            )
+        )
+    }
+
+    @Test func decisionsThatDifferOnlyInTheUnderlyingErrorAreEqual() {
+        let first = failed(cause: "first")
+        let second = failed(cause: "second")
+        #expect(first == second)
+        #expect(first.hashValue == second.hashValue)
+        #expect(Set([first, second]).count == 1)
+    }
+
+    @Test func decisionsWithDifferentErrorFieldsAreNotEqual() {
+        let original = failed()
+        let changed = [
+            failed(kind: .refusal),
+            failed(message: "Failed again."),
+            failed(questionIndex: 2),
+            failed(questionIndex: nil),
+            failed(reason: "policy"),
+            failed(reason: nil),
+            failed(status: .serviceUnavailable),
+            failed(body: "down"),
+        ]
+        for decision in changed {
+            #expect(decision != original)
+        }
+        #expect(Set(changed + [original]).count == changed.count + 1)
+    }
+
+    @Test func decisionsCompareIdentifiersResultsAndDiagnostics() {
+        let answer = DecisionSession.Decision(.success(.binary(Binary(probability: 0.5))))
+        var other = answer
+        #expect(answer == other)
+        other.id = "x"
+        #expect(answer != other)
+        other = answer
+        other.diagnostics = DecisionSession.Diagnostics(evaluatedTokenCount: 1)
+        #expect(answer != other)
+        other = answer
+        other.result = .success(.binary(Binary(probability: 0.6)))
+        #expect(answer != other)
+        #expect(answer != failed())
+    }
+
+    @Test func responsesCompareEveryField() async throws {
+        let session = DecisionSession(model: refusingModel, state: "ticket")
+        let questions: [Question] = [.binary(instructions: "Urgent?"), .binary(instructions: "Please refuse?")]
+        let first = try await session.decide(questions)
+        let second = try await session.decide(questions)
+        #expect(first == second)
+        #expect(Set([first, second]).count == 1)
+
+        var changed = second
+        changed.metadata = [:]
+        #expect(changed != first)
+        changed = second
+        changed.usage = DecisionSession.Usage()
+        #expect(changed != first)
+        changed = second
+        changed.modelID = "other"
+        #expect(changed != first)
+        changed = second
+        changed.decisions.reverse()
+        #expect(changed != first)
     }
 
     // MARK: Single-question methods

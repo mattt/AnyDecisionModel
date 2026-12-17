@@ -1,4 +1,5 @@
 import Foundation
+import HTTPTypes
 
 /// A set of decisions about one immutable state.
 ///
@@ -471,6 +472,14 @@ extension DecisionSession {
     /// sets ``id``,
     /// and sets the ``DecisionError/questionIndex`` of a failed decision's error.
     ///
+    /// Two decisions are equal if their identifiers, diagnostics, and results are equal.
+    /// Two failures are equal if their errors have the same
+    /// ``DecisionError/kind``, ``DecisionError/message``, ``DecisionError/questionIndex``,
+    /// ``DecisionError/reason``, ``DecisionError/response``, and ``DecisionError/body``.
+    /// The comparison ignores ``DecisionError/underlyingError``,
+    /// which can hold any error,
+    /// but a message that includes the underlying error's text still differs.
+    ///
     /// ```swift
     /// let response = try await session.decide(questions)
     /// for decision in response.decisions {
@@ -480,7 +489,7 @@ extension DecisionSession {
     ///     }
     /// }
     /// ```
-    public struct Decision: Sendable, Identifiable {
+    public struct Decision: Hashable, Sendable, Identifiable {
         /// The identifier of the question:
         /// the question's own identifier,
         /// or its position in the batch as a decimal string, such as `"0"`.
@@ -514,6 +523,48 @@ extension DecisionSession {
         public var answer: Answer {
             get throws { try result.get() }
         }
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.comparison == rhs.comparison
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(comparison)
+        }
+
+        /// The fields of a failure that two decisions compare:
+        /// every field of ``DecisionError`` except ``DecisionError/underlyingError``.
+        private struct Failure: Error, Hashable {
+            var kind: DecisionError.Kind
+            var message: String
+            var questionIndex: Int?
+            var reason: String?
+            var response: HTTPResponse?
+            var body: Data?
+
+            init(_ error: DecisionError) {
+                kind = error.kind
+                message = error.message
+                questionIndex = error.questionIndex
+                reason = error.reason
+                response = error.response
+                body = error.body
+            }
+        }
+
+        /// The value that equality and hashing use.
+        ///
+        /// It is computed on each use,
+        /// so that it always matches the public ``result``.
+        private struct Comparison: Hashable {
+            var id: String
+            var result: Result<Answer, Failure>
+            var diagnostics: Diagnostics?
+        }
+
+        private var comparison: Comparison {
+            Comparison(id: id, result: result.mapError(Failure.init), diagnostics: diagnostics)
+        }
     }
 
     /// The result of a batch of decision questions.
@@ -531,9 +582,9 @@ extension DecisionSession {
     /// let team = response[id: "team"]
     /// ```
     ///
-    /// The response is not `Equatable`,
-    /// because ``DecisionError`` is not.
-    public struct Response: Sendable {
+    /// Two responses are equal if their model identifiers, decisions, usage, and metadata are equal.
+    /// ``Decision`` describes how two failed decisions compare.
+    public struct Response: Hashable, Sendable {
         /// The identifier of the model that answered.
         public var modelID: String
 
@@ -611,11 +662,17 @@ extension DecisionSession {
         ///
         /// These tokens are included in ``inputTokenCount``.
         /// ``SystemOneDecisionModel`` reads this count from `cached_tokens`.
-        /// ``MLXDecisionModel``, ``MLXHeadDecisionModel``, and ``CoreAIDecisionModel``
+        /// ``MLXDecisionModel`` and ``MLXHeadDecisionModel``
         /// add the cached token counts of the decisions' diagnostics,
-        /// and ``LlamaDecisionModel``, which has no prefix cache, reports 0.
-        /// An ``MLXDecisionModel`` with a Nemotron Decision checkpoint reports `nil`,
-        /// because its ``inputTokenCount`` counts the shared state once,
+        /// and ``CoreAIDecisionModel`` adds the tokens that the engine reused for each prompt.
+        /// ``LlamaDecisionModel``, which has no prefix cache, reports 0.
+        ///
+        /// An ``MLXDecisionModel`` with a Nemotron Decision checkpoint depends on its layout.
+        /// With the `.stateSeesOwnQuestion` attention layout,
+        /// each read starts with an empty cache, and the count is 0.
+        /// With the `.stateSeesNoQuestions` layout,
+        /// the count is `nil`,
+        /// because ``inputTokenCount`` counts the shared state once,
         /// while each decision's diagnostics count the state as cached.
         public var cachedInputTokenCount: Int?
 
