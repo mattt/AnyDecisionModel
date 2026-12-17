@@ -234,7 +234,7 @@ struct RetryPolicyTests {
     // MARK: - Retry decisions
 
     /// The retry decision for every status code matches version 0.9,
-    /// which retried a `requestFailed` error whose status code is in `retryableStatusCodes`.
+    /// which retried an HTTP error whose status code is in `retryableStatusCodes`.
     @Test(
         arguments: [
             RetryPolicy.default,
@@ -246,7 +246,7 @@ struct RetryPolicyTests {
     )
     func statusCodeDecidesRetry(policy: RetryPolicy) {
         for statusCode in 100 ..< 600 {
-            let error = DecisionError.requestFailed(
+            let error = DecisionError.responseError(
                 statusCode: statusCode,
                 detail: "",
                 headers: ["Retry-After": "1"]
@@ -260,11 +260,11 @@ struct RetryPolicyTests {
 
     /// The policy's status codes override the error's advice.
     @Test func statusCodesOverrideIsRetryable() {
-        let timeout = DecisionError.requestFailed(statusCode: 504, detail: "", headers: [:])
+        let timeout = DecisionError.responseError(statusCode: 504, detail: "", headers: [:])
         #expect(timeout.isRetryable)
         #expect(!RetryPolicy.default.shouldRetry(timeout))
 
-        let serverError = DecisionError.requestFailed(statusCode: 500, detail: "", headers: [:])
+        let serverError = DecisionError.responseError(statusCode: 500, detail: "", headers: [:])
         #expect(!serverError.isRetryable)
         #expect(RetryPolicy(retryableStatusCodes: [500]).shouldRetry(serverError))
     }

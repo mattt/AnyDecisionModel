@@ -47,8 +47,10 @@ import HTTPTypes
 ///
 /// Through version 0.10, `DecisionError` is an enum,
 /// and version 0.11 makes it a struct.
-/// Code that creates an error compiles unchanged,
-/// because each case of the enum is now a static factory or property with the same message.
+/// Most code that creates an error compiles unchanged,
+/// because most cases of the enum are now static factories or properties with the same message.
+/// Version 1.0 replaces two of them,
+/// as the next section describes.
 /// Other code needs these changes:
 ///
 /// - `DecisionError` is not `Equatable` or `Hashable`,
@@ -75,13 +77,30 @@ import HTTPTypes
 /// - Read `Retry-After` from ``retryAfter``
 ///   in place of `headers["retry-after"]`.
 /// - Catch ``DecisionError`` with the kind ``Kind/unsupportedOption``
-///   in place of ``SystemOneDecisionModel/ConfigurationError``
+///   in place of `SystemOneDecisionModel.ConfigurationError`
 ///   for a request whose ``SystemOneDecisionModel/CustomOptions`` set a reserved key.
 /// - Catch `URLError` with the code `cancelled`, as well as `CancellationError`,
 ///   for a remote model that is cancelled during a request.
 /// - Catch ``DecisionError`` with the kind ``Kind/invalidRequest``
 ///   in place of `EncodingError` for a request body that a remote model can't encode.
 ///   The `EncodingError` is in ``underlyingError``.
+///
+/// ## Migration to version 1.0
+///
+/// Version 1.0 gives each factory the name of the kind it creates,
+/// and removes the error type that duplicated a kind:
+///
+/// - Replace `inputBlocked(reason:message:)`
+///   with ``guardrailViolation(reason:message:)``.
+///   The error is the same.
+/// - Replace `requestFailed(statusCode:detail:headers:)`
+///   with ``init(response:body:)``,
+///   which takes an `HTTPResponse` and the body as `Data`.
+///   It maps the status code to a kind in the same way.
+/// - Catch ``DecisionError`` with the kind ``Kind/unsupportedOption``
+///   in place of `SystemOneDecisionModel.ConfigurationError`
+///   for an initializer whose `extraBody` or `headers` set a reserved key.
+///   The message names the key.
 public struct DecisionError: Error, Sendable, CustomStringConvertible, LocalizedError {
     /// What went wrong. More kinds can be added, so a `switch` over them needs a `default`.
     public struct Kind: Hashable, Sendable, CustomStringConvertible {
@@ -138,7 +157,7 @@ public struct DecisionError: Error, Sendable, CustomStringConvertible, Localized
         /// The model can't read the state,
         /// for example because the state has an attachment of a kind that the model does not support.
         public static let unsupportedState = Kind("Unsupported state")
-        /// The request options set a value that the model does not accept.
+        /// The model's configuration or the request options set a value that the model does not accept.
         public static let unsupportedOption = Kind("Unsupported option")
     }
 
@@ -328,49 +347,12 @@ extension DecisionError {
         message: "No API key is configured."
     )
 
-    /// Returns the error for an HTTP response with a status code outside 200 to 299.
-    ///
-    /// The status code sets the error's kind:
-    ///
-    /// | Status | Kind |
-    /// | --- | --- |
-    /// | 401, 403 | ``Kind/authenticationFailed`` |
-    /// | 402 | ``Kind/quotaExceeded`` |
-    /// | 408, 504 | ``Kind/timedOut`` |
-    /// | 429 | ``Kind/rateLimited`` |
-    /// | Other | ``Kind/httpError`` |
-    ///
-    /// The message is the same for every status code.
-    ///
-    /// - Parameters:
-    ///   - statusCode: The HTTP status code, from 100 to 999.
-    ///   - detail: The response body as text.
-    ///   - headers: The response headers.
-    ///     The values of credential headers, such as `Authorization`, are replaced.
-    public static func requestFailed(
-        statusCode: Int,
-        detail: String,
-        headers: [String: String]
-    ) -> DecisionError {
-        var fields = HTTPFields()
-        for name in headers.keys.sorted() {
-            guard let fieldName = HTTPField.Name(name), let value = headers[name] else { continue }
-            fields.append(HTTPField(name: fieldName, value: value))
-        }
-        return DecisionError(
-            response: HTTPResponse(status: .init(code: statusCode), headerFields: fields),
-            body: Data(detail.utf8)
-        )
-    }
-
     /// Returns an error for a provider whose safety system blocked the input.
-    ///
-    /// The error has the kind ``Kind/guardrailViolation``.
     ///
     /// - Parameters:
     ///   - reason: The provider's code, such as `safety`.
     ///   - message: The provider's description, if any.
-    public static func inputBlocked(reason: String, message: String?) -> DecisionError {
+    public static func guardrailViolation(reason: String, message: String?) -> DecisionError {
         let description: String
         if let message, !message.isEmpty {
             description = "The input was blocked (\(reason)): \(message)"
@@ -389,7 +371,7 @@ extension DecisionError {
         DecisionError(kind: .refusal, message: "The model refused to answer: \(message)", reason: reason)
     }
 
-    /// Returns an error for request options that the model does not accept.
+    /// Returns an error for a model configuration or request options that the model does not accept.
     ///
     /// - Parameter detail: A description of the problem.
     public static func unsupportedOption(_ detail: String) -> DecisionError {
@@ -443,9 +425,26 @@ extension DecisionError {
 extension DecisionError {
     /// Creates the error for an HTTP response with a status code outside 200 to 299.
     ///
-    /// The status code sets the kind,
-    /// as ``requestFailed(statusCode:detail:headers:)`` describes.
-    init(response: HTTPResponse, body: Data) {
+    /// The status code sets the error's kind:
+    ///
+    /// | Status | Kind |
+    /// | --- | --- |
+    /// | 401, 403 | ``Kind/authenticationFailed`` |
+    /// | 402 | ``Kind/quotaExceeded`` |
+    /// | 408, 504 | ``Kind/timedOut`` |
+    /// | 429 | ``Kind/rateLimited`` |
+    /// | Other | ``Kind/httpError`` |
+    ///
+    /// The message has the same format for every status code,
+    /// such as `HTTP error (status 404): Not found`:
+    /// the status code, then the body as UTF-8 text,
+    /// or `Invalid response` if the body isn't UTF-8.
+    ///
+    /// - Parameters:
+    ///   - response: The response, headers included.
+    ///     The values of credential headers, such as `Authorization`, are replaced.
+    ///   - body: The response's body.
+    public init(response: HTTPResponse, body: Data) {
         let kind: Kind
         switch response.status.code {
         case 401, 403: kind = .authenticationFailed

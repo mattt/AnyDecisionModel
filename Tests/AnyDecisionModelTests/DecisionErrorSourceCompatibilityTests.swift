@@ -1,4 +1,5 @@
 import Foundation
+import HTTPTypes
 import Testing
 
 // This file imports the module without `@testable`,
@@ -10,6 +11,8 @@ import AnyDecisionModel
 /// and that the 0.9 spellings of `DecisionKind` and `ProbabilitySource` still compile.
 /// Version 0.10 has the same cases and spellings,
 /// so these checks cover it too.
+/// Version 1.0 replaces `requestFailed(statusCode:detail:headers:)` and `inputBlocked(reason:message:)`,
+/// so these checks leave them out.
 @Suite("DecisionError source compatibility")
 struct DecisionErrorSourceCompatibilityTests {
     @Test func versionZeroNineThrowSitesCompile() {
@@ -19,18 +22,16 @@ struct DecisionErrorSourceCompatibilityTests {
             case 1: return .unsupportedQuestion(index: 2, reason: "Too many.")
             case 2: return .unsupportedState("No images.")
             case 3: return .missingCredentials
-            case 4: return .requestFailed(statusCode: 500, detail: "boom", headers: ["X-Id": "a"])
-            case 5: return .inputBlocked(reason: "safety", message: nil)
-            case 6: return .invalidResponse("Not JSON.")
+            case 4: return .invalidResponse("Not JSON.")
             default: return .modelUnavailable("Missing.")
             }
         }
 
-        let kinds = (0 ..< 8).map { make($0).kind }
+        let kinds = (0 ..< 6).map { make($0).kind }
         #expect(
             kinds == [
                 .invalidQuestion, .unsupportedQuestion, .unsupportedState, .missingCredentials,
-                .httpError, .guardrailViolation, .invalidResponse, .modelUnavailable,
+                .invalidResponse, .modelUnavailable,
             ]
         )
     }
@@ -38,10 +39,6 @@ struct DecisionErrorSourceCompatibilityTests {
     @Test func versionZeroNineThrowStatementsCompile() {
         #expect(throws: DecisionError.self) { throw DecisionError.missingCredentials }
         #expect(throws: DecisionError.self) { throw DecisionError.invalidQuestion(index: 0, reason: "Empty.") }
-        #expect(throws: DecisionError.self) {
-            throw DecisionError.requestFailed(statusCode: 429, detail: "", headers: [:])
-        }
-        #expect(throws: DecisionError.self) { throw DecisionError.inputBlocked(reason: "safety", message: "Blocked.") }
         #expect(throws: DecisionError.self) { throw DecisionError.unsupportedState("x") }
     }
 
@@ -63,9 +60,6 @@ struct DecisionErrorSourceCompatibilityTests {
         let invalidQuestion: (Int, String) -> DecisionError = DecisionError.invalidQuestion(index:reason:)
         let unsupportedQuestion: (Int, String) -> DecisionError = DecisionError.unsupportedQuestion
         let unsupportedState: (String) -> DecisionError = DecisionError.unsupportedState
-        let requestFailed: (Int, String, [String: String]) -> DecisionError =
-            DecisionError.requestFailed(statusCode:detail:headers:)
-        let inputBlocked: (String, String?) -> DecisionError = DecisionError.inputBlocked
         let invalidResponse: (String) -> DecisionError = DecisionError.invalidResponse(_:)
         let modelUnavailable: (String) -> DecisionError = DecisionError.modelUnavailable
         let missingCredentials: DecisionError = DecisionError.missingCredentials
@@ -73,8 +67,6 @@ struct DecisionErrorSourceCompatibilityTests {
         #expect(invalidQuestion(1, "a").questionIndex == 1)
         #expect(unsupportedQuestion(1, "a").kind == .unsupportedQuestion)
         #expect(unsupportedState("a").message == "Unsupported state: a")
-        #expect(requestFailed(404, "a", [:]).response?.status.code == 404)
-        #expect(inputBlocked("safety", nil).reason == "safety")
         #expect(invalidResponse("a").kind == .invalidResponse)
         #expect(modelUnavailable("a").kind == .modelUnavailable)
         #expect(missingCredentials.kind == .missingCredentials)
@@ -91,8 +83,6 @@ struct DecisionErrorSourceCompatibilityTests {
         let invalidQuestionByName = DecisionError.invalidQuestion(index:reason:)
         let unsupportedQuestion = DecisionError.unsupportedQuestion
         let unsupportedState = DecisionError.unsupportedState
-        let requestFailed = DecisionError.requestFailed
-        let inputBlocked = DecisionError.inputBlocked(reason:message:)
         let invalidResponse = DecisionError.invalidResponse
         let modelUnavailable = DecisionError.modelUnavailable
         let missingCredentials = DecisionError.missingCredentials
@@ -100,8 +90,6 @@ struct DecisionErrorSourceCompatibilityTests {
         #expect(invalidQuestion(1, "a").message == invalidQuestionByName(1, "a").message)
         #expect(unsupportedQuestion(1, "a").questionIndex == 1)
         #expect(unsupportedState("a").kind == .unsupportedState)
-        #expect(requestFailed(429, "a", ["Retry-After": "1"]).kind == .rateLimited)
-        #expect(inputBlocked("safety", "Blocked.").reason == "safety")
         #expect(invalidResponse("a").message == "Invalid response: a")
         #expect(modelUnavailable("a").message == "Model unavailable: a")
         #expect(missingCredentials.message == "No API key is configured.")
@@ -133,10 +121,17 @@ struct DecisionErrorSourceCompatibilityTests {
         }
 
         #expect(
-            classify(DecisionError.requestFailed(statusCode: 429, detail: "", headers: ["Retry-After": "2"]))
-                == "rate limited 429 2.0 seconds"
+            classify(
+                DecisionError(
+                    response: HTTPResponse(status: .tooManyRequests, headerFields: [.retryAfter: "2"]),
+                    body: Data()
+                )
+            ) == "rate limited 429 2.0 seconds"
         )
-        #expect(classify(DecisionError.requestFailed(statusCode: 500, detail: "", headers: [:])) == "status 500")
+        #expect(
+            classify(DecisionError(response: HTTPResponse(status: .internalServerError), body: Data()))
+                == "status 500"
+        )
         #expect(classify(DecisionError.unsupportedQuestion(index: 3, reason: "")) == "question 3")
         #expect(classify(DecisionError.missingCredentials) == "credentials")
         #expect(classify(DecisionError.modelUnavailable("")) == "other")

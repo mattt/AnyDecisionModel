@@ -507,10 +507,17 @@ do {
 }
 ```
 
-The remote backends map HTTP status codes in the same way:
+The remote backends first map an HTTP error status to a kind in the same way:
 401 and 403 to `authenticationFailed`, 402 to `quotaExceeded`,
 408 and 504 to `timedOut`, 429 to `rateLimited`,
 and every other status to `httpError`.
+A custom backend gets this mapping from `DecisionError(response:body:)`.
+A backend can then read the body and choose a more specific kind:
+Gemini reports a blocked input as HTTP 400,
+which becomes `guardrailViolation`.
+A status code outside 0 to 999 can't be held in an `HTTPResponse`,
+so the remote backends throw `invalidResponse` for it,
+with the body and no response.
 `response` is an `HTTPResponse` from swift-http-types.
 `retryAfter` reads the response's `Retry-After` header, in seconds or as an HTTP date.
 `isRetryable` is `true` for `rateLimited`, `timedOut`, and HTTP 503 and 529;
@@ -536,9 +543,11 @@ and the fields of an error that you create are kept as they are.
 
 Through version 0.10, `DecisionError` is an enum,
 and version 0.11 makes it a struct.
-Code that creates an error,
+Most code that creates an error,
 such as `throw DecisionError.invalidQuestion(index: 0, reason: "Empty.")`,
 compiles unchanged, with the same message.
+Version 1.0 renames or replaces two factories;
+[Migrating errors from version 0.11](#migrating-errors-from-version-011) lists them.
 Other code needs these changes:
 
 - `DecisionError` is not `Equatable` or `Hashable`,
@@ -555,7 +564,7 @@ Other code needs these changes:
   `catch let error as DecisionError where error.kind == .invalidResponse`,
   with `error.message`.
   A response body that can't be decoded now has the kind `decodingError`,
-  and `inputBlocked(reason:message:)` creates the kind `guardrailViolation`.
+  and a blocked input has the kind `guardrailViolation`.
 - `case .unsupportedQuestion(let index, _)` becomes
   a check of `error.kind` and `error.questionIndex`.
 - `switch error` over the cases becomes `switch error.kind`, with a `default` case.
@@ -567,7 +576,6 @@ Other code needs these changes:
   with the `EncodingError` in `error.underlyingError`.
 - `catch let error as SystemOneDecisionModel.ConfigurationError` for a request's options
   becomes a check for the kind `unsupportedOption`.
-  The `SystemOneDecisionModel` initializer still throws `ConfigurationError`.
 - `DecisionKind` and `DecisionCapabilities.ProbabilitySource` are now structs
   with static members, such as `.binary` and `.native`.
   Those spellings, `rawValue`, and `init?(rawValue:)` still compile,
@@ -575,6 +583,23 @@ Other code needs these changes:
   `init?(rawValue:)` now accepts a name that the package does not know,
   as decoding does, where the enum returned `nil`.
   A `switch` over either needs a `default` case in place of `@unknown default`.
+
+#### Migrating errors from version 0.11
+
+Version 1.0 gives each factory the name of the kind it creates,
+and removes the error type that duplicated a kind:
+
+- `DecisionError.inputBlocked(reason:message:)` becomes
+  `DecisionError.guardrailViolation(reason:message:)`.
+  The error is the same.
+- `DecisionError.requestFailed(statusCode:detail:headers:)` becomes
+  `DecisionError(response:body:)`,
+  which takes an `HTTPResponse` and the body as `Data`.
+  It maps the status code to a kind in the same way.
+- `catch let error as SystemOneDecisionModel.ConfigurationError`
+  around the `SystemOneDecisionModel` initializer becomes
+  `catch let error as DecisionError where error.kind == .unsupportedOption`.
+  The message names the key.
 
 ## Backends
 
@@ -1039,8 +1064,8 @@ or an object or array that contains one.
 An answer's `label_mass` becomes its decision's `diagnostics.allowedAnswerMass`.
 `extraBody` cannot set `model`, `state`, `questions`, or `images`,
 and `headers` cannot set `Authorization` or `Content-Type`;
-the initializer throws `SystemOneDecisionModel.ConfigurationError`,
-which names the key, if they do.
+the initializer throws a `DecisionError` with the kind `unsupportedOption`,
+whose message names the key, if they do.
 These headers and body fields are the model's defaults.
 A request can add to them or override them with
 `options[custom: SystemOneDecisionModel.self]`,

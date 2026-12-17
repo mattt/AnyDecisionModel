@@ -137,8 +137,9 @@ extension URLSession {
     ///
     /// - Throws: A ``DecisionError`` with the response and body
     ///   for a status code outside 200 to 299,
-    ///   as ``DecisionError/requestFailed(statusCode:detail:headers:)`` describes,
-    ///   ``DecisionError/invalidResponse(_:)`` for a non-HTTP response,
+    ///   as ``DecisionError/init(response:body:)`` describes,
+    ///   ``DecisionError/invalidResponse(_:)`` for a non-HTTP response
+    ///   or a status code outside 0 to 999,
     ///   or `URLError` if the request fails on the way or is cancelled.
     func send(
         _ method: HTTP.Method,
@@ -174,11 +175,12 @@ extension URLSession {
         guard (200 ..< 300).contains(httpResponse.statusCode) else {
             // A server can echo a credential, for example in an "invalid API key" message.
             let body = HTTP.redactingCredentials(in: data, requestHeaders: headers)
+            // `HTTPResponse` can't hold a status code outside 0 to 999.
             guard let response = httpResponse.httpResponse else {
-                throw DecisionError.requestFailed(
-                    statusCode: httpResponse.statusCode,
-                    detail: String(data: body, encoding: .utf8) ?? "Invalid response",
-                    headers: [:]
+                throw DecisionError(
+                    kind: .invalidResponse,
+                    message: "Invalid response: The status code \(httpResponse.statusCode) is outside 0 to 999.",
+                    body: body
                 )
             }
             throw DecisionError(response: response, body: body)
