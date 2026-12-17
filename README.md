@@ -244,10 +244,25 @@ and its error's `questionIndex` is the question's position:
 - An answer that can't be decoded, such as one of an unknown type like `box`,
   fails with the kind `decodingError`.
 - A `refusal` answer from a System One server fails with the kind `refusal`.
+- A Core AI prompt that returns no logits,
+  or too few logits for the question's answer tokens,
+  fails with the kind `invalidResponse`,
+  and the model goes on to the next question.
+  The engine discards its cached prompt after the failure,
+  so the next prompt is evaluated from the start.
+
+Two decisions are equal if their identifiers, diagnostics, and results are equal.
+Two failures are equal if their errors have the same
+`kind`, `message`, `questionIndex`, `reason`, `response`, and `body`.
+The comparison ignores `underlyingError`, which can hold any error,
+but a message that includes the underlying error's text still differs.
 
 A problem with the whole request still throws from `decide(_:)`:
-an invalid or unsupported question, found before the request is sent,
+an invalid or unsupported question,
+such as a prompt longer than a local model's context,
 a transport or HTTP failure, a blocked input,
+a local model that can't be loaded or used,
+cancellation,
 a response body that can't be decoded,
 or a response that doesn't have one decision for each question.
 The methods that ask one question,
@@ -303,9 +318,16 @@ so `probability(of:)` throws, even though it doesn't return the confidence.
 a count is `nil` if the backend doesn't report it,
 so that a missing count is never read as zero.
 `cachedInputTokenCount` is the part of `inputTokenCount` that the backend read from a cache.
-System One servers report it as `cached_tokens`;
-the MLX, MLX decision head, and Core AI backends add the cached counts of their decisions' diagnostics,
+System One servers report it as `cached_tokens`.
+The MLX and MLX decision head backends add the cached counts of their decisions' diagnostics,
+the Core AI backend adds the tokens that its engine reused for each prompt,
 and the llama.cpp backend, which has no prefix cache, reports 0.
+An MLX model with a Nemotron Decision checkpoint depends on its attention layout.
+With `.stateSeesOwnQuestion`, each read starts with an empty cache, so the count is 0.
+With `.stateSeesNoQuestions`, the count is `nil`:
+`inputTokenCount` counts the shared state once,
+but each decision's diagnostics count the state as cached,
+so their sum isn't a part of the input count.
 Each field of `Diagnostics` is also optional.
 
 #### Migrating responses from version 0.11
@@ -320,9 +342,10 @@ A response holds decisions in place of answers and a parallel array of diagnosti
 - `response.usage.inputTokenCount` and `outputTokenCount` are `Int?`,
   and `Usage()` has `nil` counts, not 0.
   Unwrap them, as in `response.usage.inputTokenCount ?? 0`, where 0 is the right default.
-- `Response` and `Decision` are not `Equatable` or `Hashable`,
-  because `DecisionError` is not.
-  Compare `try response.answers()` or a decision's `answer`.
+- `Response` and `Decision` stay `Hashable`.
+  Two failed decisions are equal if their errors have the same
+  `kind`, `message`, `questionIndex`, `reason`, `response`, and `body`;
+  the comparison ignores `underlyingError`.
 - A batch with a refusal or a malformed answer no longer throws from `decide(_:)`.
   Check each decision, or call `answers()` to throw as before.
 - A backend builds a response with

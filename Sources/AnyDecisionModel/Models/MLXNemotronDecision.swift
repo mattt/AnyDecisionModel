@@ -526,10 +526,15 @@ import Foundation
                 modelID: model.modelID,
                 answers: answers,
                 diagnostics: diagnostics,
-                // The input count holds the shared state once,
-                // but each decision's diagnostics count the state as cached,
-                // so their sum is not a part of the input count.
-                usage: DecisionSession.Usage(inputTokenCount: inputTokenCount, outputTokenCount: 0)
+                usage: DecisionSession.Usage(
+                    inputTokenCount: inputTokenCount,
+                    outputTokenCount: 0,
+                    // When the state sees its own question, each read starts with an empty cache.
+                    // When it sees no questions, the input count holds the shared state once,
+                    // but each decision's diagnostics count the state as cached,
+                    // so their sum is not a part of the input count.
+                    cachedInputTokenCount: layout == .stateSeesOwnQuestion ? 0 : nil
+                )
             )
         }
 
