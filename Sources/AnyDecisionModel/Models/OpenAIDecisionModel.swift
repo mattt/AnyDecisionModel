@@ -229,8 +229,10 @@ public struct OpenAIDecisionModel: DecisionModel, CustomStringConvertible {
     /// Returns the request body for a batch.
     ///
     /// - Throws: ``DecisionError/unsupportedState(_:)`` for an attachment that the model can't send,
-    ///   or a ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
-    ///   for an option that the API would reject.
+    ///   a ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
+    ///   for an option that the API would reject,
+    ///   or a ``DecisionError`` with the kind ``DecisionError/Kind/invalidRequest``
+    ///   for a JSON value that can't be encoded as text.
     static func body(
         modelID: String,
         state: DecisionState,

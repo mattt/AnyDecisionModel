@@ -1460,8 +1460,11 @@ A low value means that the model wanted to reply with something else.
 - Wire compatibility with Jev, Ollama, Gemini, and OpenAI is tested against fixtures, not live services.
   A live Gemini test runs when `GEMINI_API_KEY` is set,
   and a live OpenAI test runs when `OPENAI_API_KEY` is set.
-  One OpenAI fixture is a response that `gpt-6-luna` returned on December 17, 2026;
-  the others are built from OpenAI's documented examples.
+  Two OpenAI fixtures are recordings from December 17, 2026:
+  a successful response from `gpt-6-luna`
+  and an HTTP 400 error body for a question with an unknown type.
+  The other OpenAI fixtures are synthetic,
+  built from OpenAI's documented examples.
 - Calibration was fitted on two tasks.
   Whether it transfers to other tasks is untested.
 - Do not rely on typed output alone to resist injected instructions.
