@@ -458,9 +458,11 @@ extension SystemOneDecisionModel {
     ///
     /// The model needs Ollama v0.35.0 or later,
     /// or v0.40.5 or later for cloud models.
-    /// It sends an API key only when one is set,
-    /// sends `keep_alive` only when `keepAlive` is not `nil`,
+    /// It sends an API key only when one is set
     /// and does not retry failed requests.
+    /// The model's default body has `keep_alive` only when `keepAlive` is not `nil`.
+    /// A request's ``CustomOptions/extraBody`` can add or replace `keep_alive`,
+    /// so the request can have the field even when `keepAlive` is `nil`.
     ///
     /// - Parameters:
     ///   - modelID: The identifier of a model trained for System One, such as `nimble`.

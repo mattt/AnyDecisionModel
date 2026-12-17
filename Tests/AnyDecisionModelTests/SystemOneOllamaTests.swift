@@ -140,6 +140,18 @@ struct SystemOneOllamaTests {
         #expect((body["keep_alive"] as? NSNumber)?.doubleValue == 300)
     }
 
+    @Test func sendsZeroKeepAlive() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "nimble", "answers": {"0": {"type": "noul", "noul": 0.5}}}"#)
+        let session = DecisionSession(model: makeModel(host, keepAlive: 0), state: "ticket")
+
+        _ = try await session.probability(of: "Is this urgent?")
+
+        let recorded = try #require(host.recorded.first)
+        // Zero unloads the model, while a missing field uses the server's setting.
+        #expect(String(decoding: recorded.body, as: UTF8.self).contains(#""keep_alive":0,"#))
+    }
+
     @Test func environmentAPIKey() {
         #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: ["OLLAMA_API_KEY": " abc "]) == "abc")
         #expect(SystemOneDecisionModel.ollamaEnvironmentAPIKey(from: ["OLLAMA_API_KEY": "  "]) == nil)
