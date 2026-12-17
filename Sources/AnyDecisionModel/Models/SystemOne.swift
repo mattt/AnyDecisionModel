@@ -247,7 +247,7 @@ struct SystemOneResponse: Decodable {
         model = try container.decode(String.self, forKey: .model)
         answers = try container.decode([String: SystemOneAnswer].self, forKey: .answers)
         usage = try container.decodeIfPresent(Usage.self, forKey: .usage)
-        metadata = try ResponseMetadata.unread(
+        metadata = ResponseMetadata.unread(
             from: decoder,
             topLevelKeys: Set(CodingKeys.allCases.map(\.rawValue)),
             usageKeys: Set(Usage.CodingKeys.allCases.map(\.rawValue))
@@ -257,19 +257,45 @@ struct SystemOneResponse: Decodable {
 
 /// Collects the fields of a response body that a backend does not read.
 enum ResponseMetadata {
+    /// A key for any field.
+    private struct FieldKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+
+        init(stringValue: String) {
+            self.stringValue = stringValue
+        }
+
+        init?(intValue: Int) {
+            return nil
+        }
+    }
+
     /// Returns the top-level fields other than `topLevelKeys`,
     /// and, under the key `usage`, the fields of the `usage` object other than `usageKeys`.
     ///
+    /// Only those fields are decoded,
+    /// so a value that the backend reads, such as an answer,
+    /// can't fail the response here.
+    /// A field whose value ``JSONValue`` can't hold,
+    /// such as a number outside the range of `Double`, is left out.
     /// The `usage` key is left out if every usage field is read.
     static func unread(
         from decoder: any Decoder,
         topLevelKeys: Set<String>,
         usageKeys: Set<String>
-    ) throws -> [String: JSONValue] {
-        guard case .object(let body) = try JSONValue(from: decoder) else { return [:] }
-        var metadata = body.filter { !topLevelKeys.contains($0.key) }
-        if case .object(let usage)? = body["usage"] {
-            let unread = usage.filter { !usageKeys.contains($0.key) }
+    ) -> [String: JSONValue] {
+        guard let body = try? decoder.container(keyedBy: FieldKey.self) else { return [:] }
+        var metadata: [String: JSONValue] = [:]
+        for key in body.allKeys where !topLevelKeys.contains(key.stringValue) {
+            metadata[key.stringValue] = try? body.decode(JSONValue.self, forKey: key)
+        }
+        let usageKey = FieldKey(stringValue: "usage")
+        if let usage = try? body.nestedContainer(keyedBy: FieldKey.self, forKey: usageKey) {
+            var unread: [String: JSONValue] = [:]
+            for key in usage.allKeys where !usageKeys.contains(key.stringValue) {
+                unread[key.stringValue] = try? usage.decode(JSONValue.self, forKey: key)
+            }
             if !unread.isEmpty {
                 metadata["usage"] = .object(unread)
             }

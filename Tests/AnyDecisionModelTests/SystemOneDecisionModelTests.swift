@@ -375,8 +375,8 @@ struct SystemOneDecisionModelTests {
         #expect(binary == Binary(probability: 0.8, confidence: confidence))
     }
 
-    /// A binary confidence outside the tolerance fails the batch,
-    /// even for a caller that reads only the probability.
+    /// A binary confidence outside the tolerance fails only that answer's decision.
+    /// The other answer in the batch succeeds.
     @Test(arguments: [-0.011, 1.011])
     func rejectsBinaryConfidenceOutsideTolerance(confidence: Double) async throws {
         let host = StubURLProtocol.Host()
@@ -541,6 +541,52 @@ struct SystemOneDecisionModelTests {
         ) {
             try response.decisions[1].answer
         }
+    }
+
+    /// A number outside the range of `Double` is valid JSON,
+    /// but neither an answer nor ``JSONValue`` can hold it.
+    @Test func answerThatNoValueCanHoldFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}, "1": {"noul": 1e400}}}"#)
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.5)))
+        guard case .failure(let error) = response.decisions[1].result else {
+            Issue.record("Expected a failed decision.")
+            return
+        }
+        #expect(error.kind == .decodingError)
+        #expect(error.questionIndex == 1)
+        #expect(response.metadata.isEmpty)
+    }
+
+    @Test func unrequestedAnswerThatNoValueCanHoldIsIgnored() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}, "unexpected": {"noul": 1e400}}}"#)
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        #expect(try response.answers() == [.binary(Binary(probability: 0.5))])
+    }
+
+    @Test func metadataLeavesOutAValueThatNoValueCanHold() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {"0": {"noul": 0.5}}, "big": 1e400, "id": "r",
+                 "usage": {"input_tokens": 3, "cost": 1e400, "cost_details": {"upstream": 0.1}}}
+                """
+        )
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        #expect(try response.answers() == [.binary(Binary(probability: 0.5))])
+        #expect(response.usage.inputTokenCount == 3)
+        #expect(response.metadata == ["id": "r", "usage": ["cost_details": ["upstream": 0.1]]])
     }
 
     @Test func answerForAKeyThatWasNotSentIsIgnored() async throws {

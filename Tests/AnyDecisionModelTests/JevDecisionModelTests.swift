@@ -36,7 +36,7 @@ private func requestBody(
     questions: [Question]
 ) async throws -> [String: Any] {
     let host = StubURLProtocol.Host()
-    // The response has no answers, so the call throws after the request is recorded.
+    // The response has no answers, so every decision fails after the request is recorded.
     host.enqueue(json: #"{"model": "m", "answers": {}}"#)
     _ = try? await DecisionSession(model: makeModel(host), state: state).decide(questions)
     let recorded = try #require(host.recorded.first)

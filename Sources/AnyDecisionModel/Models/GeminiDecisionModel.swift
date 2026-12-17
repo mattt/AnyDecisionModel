@@ -655,13 +655,15 @@ struct GeminiResponse: Decodable {
         /// such as `text`, `image`, or `audio`.
         ///
         /// Gemini counts the tokens of a PDF document as `image`.
-        /// The dictionary is empty if the breakdown is missing or invalid.
+        /// The dictionary is empty if the breakdown is missing or invalid,
+        /// including a breakdown with an entry that has no integer count,
+        /// so that a count that Gemini omits is never read as zero.
         var inputTokenCountsByModality: [String: Int]
 
         /// One entry of the breakdown.
         private struct ModalityCount: Decodable {
             var modality: String
-            var tokens: Int?
+            var tokens: Int
         }
 
         enum CodingKeys: String, CodingKey, CaseIterable {
@@ -699,9 +701,8 @@ struct GeminiResponse: Decodable {
         private static func counts(_ entries: [ModalityCount]) -> [String: Int] {
             var counts: [String: Int] = [:]
             for entry in entries {
-                let tokens = entry.tokens ?? 0
-                guard tokens >= 0 else { return [:] }
-                let (sum, overflow) = counts[entry.modality, default: 0].addingReportingOverflow(tokens)
+                guard entry.tokens >= 0 else { return [:] }
+                let (sum, overflow) = counts[entry.modality, default: 0].addingReportingOverflow(entry.tokens)
                 guard !overflow else { return [:] }
                 counts[entry.modality] = sum
             }
@@ -727,7 +728,7 @@ struct GeminiResponse: Decodable {
         } else {
             answers = try container.decode([String: SystemOneAnswer].self, forKey: .answers)
         }
-        metadata = try ResponseMetadata.unread(
+        metadata = ResponseMetadata.unread(
             from: decoder,
             topLevelKeys: Set(CodingKeys.allCases.map(\.rawValue)),
             usageKeys: Set(Usage.CodingKeys.allCases.map(\.rawValue))

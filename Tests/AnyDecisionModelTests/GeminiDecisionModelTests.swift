@@ -26,7 +26,7 @@ private func requestData(
     options: DecisionOptions = DecisionOptions()
 ) async throws -> Data {
     let host = StubURLProtocol.Host()
-    // The response has no answers, so the call throws after the request is recorded.
+    // The response has no answers, so every decision fails after the request is recorded.
     host.enqueue(json: #"{"answers": {}}"#)
     let model = model?(host) ?? makeModel(host)
     _ = try? await DecisionSession(model: model, state: state, options: options).decide(questions)
@@ -280,6 +280,11 @@ struct GeminiDecisionModelTests {
         arguments: [
             // The ordinary duplicate is added.
             (#"[{"modality": "text", "tokens": 4}, {"modality": "text", "tokens": 6}]"#, ["text": 10]),
+            // An explicit zero is a count.
+            (#"[{"modality": "text", "tokens": 0}, {"modality": "image", "tokens": 5}]"#, ["text": 0, "image": 5]),
+            // An omitted or null count is not zero, so it makes the breakdown invalid.
+            (#"[{"modality": "text"}, {"modality": "image", "tokens": 5}]"#, [:]),
+            (#"[{"modality": "text", "tokens": null}, {"modality": "image", "tokens": 5}]"#, [:]),
             // A negative count makes the breakdown invalid.
             (#"[{"modality": "text", "tokens": 12}, {"modality": "image", "tokens": -2}]"#, [:]),
             // A sum that overflows makes the breakdown invalid instead of trapping.
@@ -552,6 +557,36 @@ struct GeminiDecisionModelTests {
         } catch let error as DecisionError where error.kind == .decodingError {
             #expect(!error.message.hasPrefix("Invalid response: No answer"))
         }
+    }
+
+    @Test func answerThatNoValueCanHoldFailsOnlyItsDecision() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"answers": {"0": {"type": "noul", "noul": 0.5}, "1": {"type": "noul", "noul": 1e400}}}"#
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        let response = try await session.decide([.binary(instructions: "A?"), .binary(instructions: "B?")])
+
+        #expect(try response.decisions[0].answer == .binary(Binary(probability: 0.5)))
+        guard case .failure(let error) = response.decisions[1].result else {
+            Issue.record("Expected a failed decision.")
+            return
+        }
+        #expect(error.kind == .decodingError)
+        #expect(error.questionIndex == 1)
+    }
+
+    @Test func unrequestedAnswerThatNoValueCanHoldIsIgnored() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: #"{"answers": {"0": {"type": "noul", "noul": 0.5}, "unexpected": {"type": "noul", "noul": 1e400}}}"#
+        )
+        let session = DecisionSession(model: makeModel(host), state: "state")
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        #expect(try response.answers() == [.binary(Binary(probability: 0.5))])
     }
 
     @Test func missingAnswer() async throws {
