@@ -183,10 +183,7 @@ public enum Question: Hashable, Sendable {
                     throw DecisionError.invalidQuestion(index: index, reason: "An option name is empty.")
                 }
                 guard seen.insert(option.name).inserted else {
-                    throw DecisionError.invalidQuestion(
-                        index: index,
-                        reason: "The option name \"\(option.name)\" occurs more than once."
-                    )
+                    throw ChoiceQuestion.duplicateOptionName(option.name, index: index)
                 }
             }
         case .score(let question):
@@ -194,6 +191,29 @@ public enum Question: Hashable, Sendable {
                 throw DecisionError.invalidQuestion(index: index, reason: "A score needs at least two levels.")
             }
         }
+    }
+}
+
+extension ChoiceQuestion {
+    /// Throws an error for the first option name that occurs more than once.
+    ///
+    /// A backend that writes the options as the keys of an object
+    /// calls this method before it writes them,
+    /// so that a request that skips ``Question/validate(index:)``
+    /// never sends a duplicate key.
+    ///
+    /// - Parameter index: The position of the question in its batch, used in the error.
+    /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``.
+    func checkUniqueOptionNames(index: Int) throws {
+        var seen = Set<String>()
+        for option in options where !seen.insert(option.name).inserted {
+            throw Self.duplicateOptionName(option.name, index: index)
+        }
+    }
+
+    /// Returns the error for an option name that occurs more than once.
+    fileprivate static func duplicateOptionName(_ name: String, index: Int) -> DecisionError {
+        DecisionError.invalidQuestion(index: index, reason: "The option name \"\(name)\" occurs more than once.")
     }
 }
 

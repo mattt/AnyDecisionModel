@@ -33,6 +33,12 @@ import Foundation
 /// so the model joins adjacent text segments with a newline
 /// and sends them as one block.
 ///
+/// The questions are in batch order,
+/// and a choice question's options are in the question's order,
+/// because a server can read them in the order in which they arrive.
+/// Other object keys are sorted,
+/// so the same request always has the same bytes.
+///
 /// Set ``CustomOptions`` to choose the resolution
 /// at which Gemini reads image, video, and PDF attachments:
 ///
@@ -141,9 +147,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             let request = GeminiRequest(
                 model: model.modelID,
                 input: try GeminiInput(state, options: options),
-                questions: Dictionary(
-                    uniqueKeysWithValues: zip(keys, questions.map { SystemOneQuestion($0, dialect: .gemini) })
-                )
+                questions: questions.map { SystemOneQuestion($0, dialect: .gemini) }
             )
             let response = try await model.send(request)
             if let feedback = response.promptFeedback, let reason = feedback.blockReason {
@@ -352,7 +356,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
         let url = baseURL.appendingPathComponent("v1beta").appendingPathComponent("decisions")
         let body: Data
         do {
-            body = try JSONEncoder().encode(request)
+            body = try request.data()
         } catch let error as DecisionError {
             // The encoder rejects a state that the model can't read.
             throw error
@@ -519,15 +523,32 @@ extension GeminiDecisionModel {
 // MARK: - Wire format
 
 /// A batch decision request in the Gemini Decisions API wire format.
-struct GeminiRequest: Encodable {
+///
+/// The questions are keyed by their positions, in batch order,
+/// and a choice question's options are in the question's order.
+/// Other object keys are sorted,
+/// so the same request always has the same bytes.
+struct GeminiRequest {
     /// The model identifier.
     var model: String
 
     /// The input that every question is about.
     var input: GeminiInput
 
-    /// The questions, keyed by question identifier.
-    var questions: [String: SystemOneQuestion]
+    /// The questions, in batch order.
+    var questions: [SystemOneQuestion]
+
+    /// Returns the request body.
+    func data() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let json = OrderedJSON.sortedObject([
+            "model": .value(model),
+            "input": .value(input),
+            "questions": try SystemOneQuestion.keyedByPosition(questions),
+        ])
+        return try json.data(using: encoder)
+    }
 }
 
 /// The input of a Gemini Decisions API request:

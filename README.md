@@ -990,6 +990,10 @@ let model = try SystemOneDecisionModel(
 ```
 
 The model sends the API key, if any, as a bearer token.
+It sends the questions in batch order
+and each choice question's options in the question's order,
+and sorts the other object keys,
+so the same request always has the same bytes.
 The session checks each batch against `capabilities` before it sends a request.
 The response's `metadata` keeps the top-level fields that the model doesn't read,
 and the `usage` fields other than `input_tokens`, `output_tokens`, and `cached_tokens`
@@ -1188,6 +1192,10 @@ on labeled data before you switch.
 
 A text state is sent as the input text,
 and a JSON state is sent as compact JSON text with sorted keys.
+The model sends the questions in batch order
+and each choice question's options in the question's order,
+and sorts the other object keys,
+so the same request always has the same bytes.
 A request can have at most 1,000 questions,
 a choice must have 2 to 255 options,
 and a score must have 2 to 255 non-empty levels.

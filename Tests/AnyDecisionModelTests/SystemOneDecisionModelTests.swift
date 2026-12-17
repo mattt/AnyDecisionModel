@@ -173,16 +173,70 @@ struct SystemOneDecisionModelTests {
         let request = SystemOneRequest(
             model: "my-model",
             state: "ticket",
-            questions: ["0": SystemOneQuestion(.binary(instructions: "Q?"))],
+            questions: [SystemOneQuestion(.binary(instructions: "Q?"))],
             extraBody: ["model": "other", "state": "other", "questions": [:], "seed": 1]
         )
         let body = try #require(
-            try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any]
+            try JSONSerialization.jsonObject(with: request.data()) as? [String: Any]
         )
         #expect(body["model"] as? String == "my-model")
         #expect(body["state"] as? String == "ticket")
         #expect((body["questions"] as? [String: Any])?.keys.sorted() == ["0"])
         #expect((body["seed"] as? NSNumber)?.intValue == 1)
+    }
+
+    /// The keys of a value that can't be encoded,
+    /// from the top of the body.
+    private func invalidValuePath(of request: SystemOneRequest) throws -> [String] {
+        do {
+            _ = try request.data()
+        } catch EncodingError.invalidValue(_, let context) {
+            return context.codingPath.map(\.stringValue)
+        }
+        Issue.record("The request encoded a value that isn't finite.")
+        return []
+    }
+
+    @Test func encodingErrorsKeepTheFieldPath() throws {
+        let question = SystemOneQuestion(.binary(instructions: "Q?"))
+        let state = SystemOneRequest(
+            model: "my-model",
+            state: .json(["score": .number(.nan)]),
+            questions: [question]
+        )
+        #expect(try invalidValuePath(of: state) == ["state", "score"])
+
+        let extraBody = SystemOneRequest(
+            model: "my-model",
+            state: "ticket",
+            questions: [question],
+            extraBody: ["sampling": ["score": .number(.infinity)]]
+        )
+        #expect(try invalidValuePath(of: extraBody) == ["sampling", "score"])
+    }
+
+    @Test func sessionReportsTheFieldOfAnInvalidValue() async throws {
+        let host = StubURLProtocol.Host()
+        let model = try SystemOneDecisionModel(
+            baseURL: host.baseURL,
+            modelID: "my-model",
+            extraBody: ["sampling": ["score": .number(.nan)]],
+            session: StubURLProtocol.makeSession()
+        )
+        let session = DecisionSession(model: model, state: "ticket")
+        do {
+            _ = try await session.probability(of: "Is this urgent?")
+            Issue.record("The session sent a value that isn't finite.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .invalidRequest)
+            let underlying = try #require(error.underlyingError as? EncodingError)
+            guard case .invalidValue(_, let context) = underlying else {
+                Issue.record("Expected an invalid value, not \(underlying).")
+                return
+            }
+            #expect(context.codingPath.map(\.stringValue) == ["sampling", "score"])
+        }
+        #expect(host.recorded.isEmpty)
     }
 
     @Test func rejectsStateWithAttachments() async throws {
@@ -768,7 +822,8 @@ struct SystemOneDecisionModelTests {
     // MARK: - Fixtures
 
     // These requests are written by hand from version 0.8's Jev and Ollama backends,
-    // with the object keys in sorted order.
+    // with the object keys in sorted order,
+    // except that questions and choice options keep the caller's order.
     // Version 0.8 sent the same fields and values,
     // with the keys in an order that could change between requests.
 
@@ -1270,12 +1325,12 @@ struct SystemOneDecisionModelImageTests {
         let request = SystemOneRequest(
             model: "my-model",
             state: Self.photoState,
-            questions: ["0": SystemOneQuestion(.binary(instructions: "Q?"))],
+            questions: [SystemOneQuestion(.binary(instructions: "Q?"))],
             imageEncoding: .base64,
             extraBody: ["images": ["other"]]
         )
         let body = try #require(
-            try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any]
+            try JSONSerialization.jsonObject(with: request.data()) as? [String: Any]
         )
         #expect(body["images"] as? [String] == ["/9j/"])
     }

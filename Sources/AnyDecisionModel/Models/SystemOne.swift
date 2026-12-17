@@ -6,15 +6,20 @@ import Foundation
 ///
 /// Jev, Ollama, and other System One servers implement this format,
 /// so their backends share these types.
-struct SystemOneRequest: Encodable {
+///
+/// The questions are keyed by their positions, in batch order,
+/// and a choice question's options are in the question's order.
+/// Other object keys are sorted,
+/// so the same request always has the same bytes.
+struct SystemOneRequest {
     /// The model identifier.
     var model: String
 
     /// The state that every question is about.
     var state: DecisionState
 
-    /// The questions, keyed by question identifier.
-    var questions: [String: SystemOneQuestion]
+    /// The questions, in batch order.
+    var questions: [SystemOneQuestion]
 
     /// How the request sends the images in a segments state,
     /// or `nil` to send no attachments.
@@ -22,54 +27,41 @@ struct SystemOneRequest: Encodable {
 
     /// Extra top-level fields, such as Ollama's `keep_alive`.
     ///
-    /// The fields are encoded after the core fields.
     /// A key that is also a core field is ignored,
     /// so that it cannot replace the core field.
     var extraBody: [String: JSONValue] = [:]
 
-    private struct FieldKey: CodingKey {
-        var stringValue: String
-        var intValue: Int? { nil }
-
-        init(_ stringValue: String) {
-            self.stringValue = stringValue
-        }
-
-        init?(stringValue: String) {
-            self.init(stringValue)
-        }
-
-        init?(intValue: Int) {
-            return nil
-        }
-
-        static let model = FieldKey("model")
-        static let state = FieldKey("state")
-        static let questions = FieldKey("questions")
-        static let images = FieldKey("images")
+    /// Returns the request body.
+    ///
+    /// - Throws: ``DecisionError`` for a state with attachments
+    ///   and no image encoding,
+    ///   or an encoding error.
+    func data() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try json().data(using: encoder)
     }
 
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: FieldKey.self)
-        try container.encode(model, forKey: .model)
+    /// Returns the JSON for the request body.
+    func json() throws -> OrderedJSON {
+        var fields: [String: OrderedJSON] = [:]
+        for (key, value) in extraBody where !SystemOneDecisionModel.reservedBodyFields.contains(key) {
+            fields[key] = .value(value)
+        }
+        fields["model"] = .value(model)
         if let imageEncoding, case .segments(let segments) = state, !state.attachments.isEmpty {
             // Servers place the images before the state in the prompt,
             // so the state is the text of the segments alone.
-            try container.encode(Self.joinedText(segments), forKey: .state)
-            try container.encode(
-                state.attachments.map { try imageEncoding.encode($0) },
-                forKey: .images
-            )
+            fields["state"] = .value(Self.joinedText(segments))
+            fields["images"] = .value(try state.attachments.map { try imageEncoding.encode($0) })
         } else {
             // Encode the JSON value, not the state's tagged `Codable` form,
             // so that every JSON state is sent unchanged.
             // A state with attachments throws, so that it is never uploaded.
-            try container.encode(state.textOrJSONValue(), forKey: .state)
+            fields["state"] = .value(try state.textOrJSONValue())
         }
-        try container.encode(questions, forKey: .questions)
-        for (key, value) in extraBody where !SystemOneDecisionModel.reservedBodyFields.contains(key) {
-            try container.encode(value, forKey: FieldKey(key))
-        }
+        fields["questions"] = try SystemOneQuestion.keyedByPosition(questions)
+        return .sortedObject(fields)
     }
 
     /// Returns the text segments of a state with images,
@@ -91,7 +83,7 @@ struct SystemOneRequest: Encodable {
 /// The Gemini Decisions API uses the same question format,
 /// except for the names of the binary criteria keys
 /// and the value for an option without a description.
-struct SystemOneQuestion: Encodable {
+struct SystemOneQuestion {
     /// A variant of the question wire format.
     enum Dialect {
         /// System One, as Jev and Ollama implement it.
@@ -119,6 +111,20 @@ struct SystemOneQuestion: Encodable {
         self.dialect = dialect
     }
 
+    /// Returns an object of questions keyed by their positions, in batch order.
+    ///
+    /// The keys are the positions, so a question's identifier never reaches the server.
+    ///
+    /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``
+    ///   for a choice question with a duplicate option name.
+    static func keyedByPosition(_ questions: [SystemOneQuestion]) throws -> OrderedJSON {
+        .object(
+            try questions.enumerated().map { index, question in
+                (key: String(index), value: try question.json(index: index))
+            }
+        )
+    }
+
     /// The wire name for the question type.
     private var typeName: String {
         switch question {
@@ -128,63 +134,51 @@ struct SystemOneQuestion: Encodable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case type
-        case instructions
-        case criteria
-    }
-
-    private enum BinaryCriteriaKeys: String, CodingKey {
-        case whenTrue = "true"
-        case whenFalse = "false"
-    }
-
-    private enum GeminiBinaryCriteriaKeys: String, CodingKey {
-        case whenTrue = "true_description"
-        case whenFalse = "false_description"
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(typeName, forKey: .type)
+    /// Returns the JSON for the question.
+    ///
+    /// A choice question's options are in the question's order.
+    /// Other object keys are sorted.
+    ///
+    /// - Parameter index: The position of the question in its batch, used in errors.
+    /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``
+    ///   for a choice question with a duplicate option name,
+    ///   which would otherwise be a duplicate key.
+    func json(index: Int) throws -> OrderedJSON {
+        var fields: [String: OrderedJSON] = [
+            "type": .value(typeName),
+            "instructions": .value(question.instructions),
+        ]
 
         switch question {
         case .binary(let question):
-            try container.encode(question.instructions, forKey: .instructions)
             guard let criteria = question.criteria else { break }
             switch dialect {
             case .systemOne:
-                var nested = container.nestedContainer(keyedBy: BinaryCriteriaKeys.self, forKey: .criteria)
-                try nested.encode(criteria.whenTrue, forKey: .whenTrue)
-                try nested.encode(criteria.whenFalse, forKey: .whenFalse)
+                fields["criteria"] = .value(["true": criteria.whenTrue, "false": criteria.whenFalse])
             case .gemini:
-                var nested = container.nestedContainer(keyedBy: GeminiBinaryCriteriaKeys.self, forKey: .criteria)
-                try nested.encode(criteria.whenTrue, forKey: .whenTrue)
-                try nested.encode(criteria.whenFalse, forKey: .whenFalse)
+                fields["criteria"] = .value([
+                    "true_description": criteria.whenTrue,
+                    "false_description": criteria.whenFalse,
+                ])
             }
         case .choice(let question):
-            let options = question.options
-            try container.encode(question.instructions, forKey: .instructions)
-            switch dialect {
-            case .systemOne:
-                var criteria: [String: String?] = [:]
-                for option in options {
-                    criteria[option.name] = .some(option.description)
+            try question.checkUniqueOptionNames(index: index)
+            fields["criteria"] = .object(
+                question.options.map { option in
+                    switch dialect {
+                    case .systemOne:
+                        return (key: option.name, value: .value(option.description))
+                    case .gemini:
+                        return (key: option.name, value: .value(option.description ?? ""))
+                    }
                 }
-                try container.encode(criteria, forKey: .criteria)
-            case .gemini:
-                var criteria: [String: String] = [:]
-                for option in options {
-                    criteria[option.name] = option.description ?? ""
-                }
-                try container.encode(criteria, forKey: .criteria)
-            }
+            )
         case .score(let question):
             // The wire format has no field for a level description,
             // so a level with a description is sent as "label: description".
-            try container.encode(question.instructions, forKey: .instructions)
-            try container.encode(question.levels.map(\.text), forKey: .criteria)
+            fields["criteria"] = .value(question.levels.map(\.text))
         }
+        return .sortedObject(fields)
     }
 }
 

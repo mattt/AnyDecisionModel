@@ -43,11 +43,9 @@ private func requestBody(
     return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
 }
 
-/// Returns JSON text with sorted keys and no whitespace.
+/// Returns JSON text with sorted keys, no whitespace, and unescaped slashes.
 ///
-/// The model encodes without sorted keys,
-/// so the order of its keys depends on hashing and changes between runs.
-/// Tests compare request bodies in this form.
+/// Tests compare request bodies in this form when the escaping of slashes doesn't matter.
 private func canonicalJSON(_ data: Data) throws -> String {
     let object = try JSONSerialization.jsonObject(with: data)
     let sorted = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -980,6 +978,9 @@ struct GeminiDecisionModelTests {
             + #"{"data":"BA==","mime_type":"application/pdf","resolution":"medium","type":"document"}],"#
             + #""model":"gemini-decision-2","questions":{"0":{"instructions":"Urgent?","type":"noul"}}}"#
         #expect(try canonicalJSON(data) == expected)
+        // The model sorts the keys of each block and escapes slashes.
+        let escaped = expected.replacingOccurrences(of: "/", with: #"\/"#)
+        #expect(String(decoding: data, as: UTF8.self) == escaped)
     }
 
     @Test func sendsResolutionOnlyForTheKindsItSets() async throws {

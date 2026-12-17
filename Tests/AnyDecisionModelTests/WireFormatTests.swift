@@ -45,13 +45,11 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
         return try #require(host.recorded.first).body
     }
 
-    /// Checks a request body against the expected JSON text.
+    /// Checks a request body against the expected JSON text, byte for byte.
     ///
-    /// The System One, Jev, and Ollama models encode with sorted keys,
-    /// so their bodies are compared byte for byte.
-    /// The Gemini model encodes without sorted keys,
-    /// so the order of its keys depends on hashing, as in version 0.11,
-    /// and its body is compared as decoded JSON.
+    /// Every model sends questions in batch order,
+    /// choice options in the question's order,
+    /// and other object keys sorted.
     func expectBody(
         _ body: Data,
         systemOneQuestions: String,
@@ -68,13 +66,6 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
             expected = #"{"model":"nimble","questions":\#(systemOneQuestions),"state":"The checkout is down."}"#
         case .gemini:
             expected = #"{"input":"The checkout is down.","model":"gemini-decision-2","questions":\#(geminiQuestions)}"#
-            let decoder = JSONDecoder()
-            let decoded = try decoder.decode(JSONValue.self, from: body)
-            #expect(
-                decoded == (try decoder.decode(JSONValue.self, from: Data(expected.utf8))),
-                sourceLocation: sourceLocation
-            )
-            return
         }
         #expect(body == Data(expected.utf8), sourceLocation: sourceLocation)
     }
@@ -104,8 +95,8 @@ enum WireBackend: String, CaseIterable, CustomTestStringConvertible {
 /// Checks that the built-in HTTP backends send the request bodies that version 0.11 sends.
 ///
 /// The expected bodies were checked against `main` before questions had payloads and identifiers.
-/// The System One, Jev, and Ollama bodies are compared byte for byte,
-/// and the Gemini body is compared as decoded JSON.
+/// Version 0.11 sent Gemini's keys in an order that depended on hashing;
+/// the Gemini model now sorts them as the System One model does.
 /// Positions stay the wire keys, so a question's identifier never reaches the server.
 @Suite("Wire format")
 struct WireFormatTests {
@@ -182,6 +173,75 @@ struct WireFormatTests {
             #"{"0":{"instructions":"Is this urgent?","type":"noul"},"#
             + #""1":{"criteria":["Calm","Angry: The customer threatens to leave."],"#
             + #""instructions":"How angry?","type":"score"}}"#
+        try backend.expectBody(
+            try await backend.requestBody(for: questions),
+            systemOneQuestions: wireQuestions,
+            geminiQuestions: wireQuestions
+        )
+    }
+
+    /// A choice question's options keep the caller's order,
+    /// which is not the order of their names.
+    @Test(arguments: WireBackend.allCases)
+    func choiceOptionsKeepTheQuestionOrder(backend: WireBackend) async throws {
+        let questions: [Question] = [
+            .choice(
+                instructions: "Which team?",
+                options: [
+                    ChoiceOption("technical"),
+                    ChoiceOption("billing", description: "payments, refunds"),
+                    ChoiceOption("Sales"),
+                    ChoiceOption("account_management", description: "renewals"),
+                ]
+            )
+        ]
+        try backend.expectBody(
+            try await backend.requestBody(for: questions),
+            systemOneQuestions:
+                #"{"0":{"criteria":{"technical":null,"billing":"payments, refunds","Sales":null,"#
+                + #""account_management":"renewals"},"instructions":"Which team?","type":"choice"}}"#,
+            geminiQuestions:
+                #"{"0":{"criteria":{"technical":"","billing":"payments, refunds","Sales":"","#
+                + #""account_management":"renewals"},"instructions":"Which team?","type":"choice"}}"#
+        )
+    }
+
+    /// An executor called without a session doesn't send a choice
+    /// whose option names repeat,
+    /// because the names would be duplicate keys in one object.
+    @Test(arguments: WireBackend.allCases)
+    func executorRejectsDuplicateOptionNames(backend: WireBackend) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {}}"#)
+        let executor = try backend.makeModel(host).makeExecutor()
+        let questions: [Question] = [
+            .binary(instructions: "Is this urgent?"),
+            .choice(
+                instructions: "Which team?",
+                options: [
+                    ChoiceOption("a", description: "first"),
+                    ChoiceOption("a", description: "second"),
+                    ChoiceOption("b"),
+                ]
+            ),
+        ]
+        await expectDecisionError(
+            DecisionError.invalidQuestion(index: 1, reason: #"The option name "a" occurs more than once."#)
+        ) {
+            _ = try await executor.decide(DecisionRequest(state: "The checkout is down.", questions: questions))
+        }
+        #expect(host.recorded.isEmpty)
+    }
+
+    /// Questions keep batch order,
+    /// so the question at position 10 follows the question at position 9.
+    @Test(arguments: WireBackend.allCases)
+    func questionsKeepBatchOrder(backend: WireBackend) async throws {
+        let questions = (0 ..< 11).map { Question.binary(instructions: "Q\($0)?") }
+        let wireQuestions =
+            "{"
+            + (0 ..< 11).map { #""\#($0)":{"instructions":"Q\#($0)?","type":"noul"}"# }.joined(separator: ",")
+            + "}"
         try backend.expectBody(
             try await backend.requestBody(for: questions),
             systemOneQuestions: wireQuestions,

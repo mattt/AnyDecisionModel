@@ -11,7 +11,10 @@ import Foundation
 /// the questions keyed by their positions,
 /// and the fields in ``extraBody``.
 /// It sends the headers in ``headers``.
-/// The body's object keys are sorted,
+/// The questions are in batch order,
+/// and a choice question's options are in the question's order,
+/// because a server can read them in the order in which they arrive.
+/// Other object keys are sorted,
 /// so the same request always has the same bytes.
 /// It returns the server's probabilities and confidence values unchanged.
 ///
@@ -337,7 +340,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
             let body = SystemOneRequest(
                 model: model.modelID,
                 state: request.state,
-                questions: Dictionary(uniqueKeysWithValues: zip(keys, questions.map(SystemOneQuestion.init))),
+                questions: questions.map(SystemOneQuestion.init),
                 imageEncoding: model.imageEncoding,
                 extraBody: extraBody
             )
@@ -376,15 +379,9 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
         }
 
         let url = endpoint
-        // `JSONEncoder` writes object keys in an order that can change between encodings.
-        // Sorted keys make the body the same for the same request,
-        // which helps caching and comparison.
-        // Key order has no meaning in JSON, so servers read the same request.
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
         let body: Data
         do {
-            body = try encoder.encode(request)
+            body = try request.data()
         } catch let error as DecisionError {
             // The encoder rejects a state that the model can't read.
             throw error
