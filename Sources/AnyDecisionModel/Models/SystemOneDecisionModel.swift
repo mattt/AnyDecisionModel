@@ -161,7 +161,6 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
     ///   - retryPolicy: The retry behavior for eligible HTTP failures.
     /// - Throws: ``ConfigurationError`` if `extraBody` sets a reserved field
     ///   or `headers` sets a reserved header.
-    @_disfavoredOverload
     public init(
         baseURL: URL,
         path: String = defaultPath,
@@ -169,7 +168,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? = nil,
         headers: [String: String] = [:],
         capabilities: DecisionCapabilities = DecisionCapabilities(),
-        imageEncoding: ImageEncoding?,
+        imageEncoding: ImageEncoding? = nil,
         extraBody: [String: JSONValue] = [:],
         session: URLSession = URLSession(configuration: .default),
         retryPolicy: RetryPolicy = .default
@@ -189,65 +188,6 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
             headers: headers,
             capabilities: capabilities,
             imageEncoding: imageEncoding,
-            extraBody: extraBody,
-            session: session,
-            retryPolicy: retryPolicy
-        )
-    }
-
-    /// Creates a model for a server that implements the System One API,
-    /// with the parameters of version 0.9.
-    ///
-    /// The model sends no attachments.
-    /// This initializer keeps version 0.9 calls and references,
-    /// such as `SystemOneDecisionModel.init`, compiling with the same meaning.
-    /// To send images, use
-    /// ``init(baseURL:path:modelID:apiKey:headers:capabilities:imageEncoding:extraBody:session:retryPolicy:)``.
-    ///
-    /// `extraBody` cannot set a field in ``reservedBodyFields``,
-    /// and `headers` cannot set a header in ``reservedHeaders``.
-    ///
-    /// - Parameters:
-    ///   - baseURL: The API base URL.
-    ///   - path: The path of the System One endpoint, relative to `baseURL`.
-    ///   - modelID: The model identifier that the request sends.
-    ///   - apiKey: The API key, or a closure that returns it.
-    ///     The model sends the key as a bearer token.
-    ///     If the key is `nil` or empty, the model sends no `Authorization` header.
-    ///   - headers: Extra request headers.
-    ///   - capabilities: The limits and features of the server.
-    ///     The default has no limits and an unspecified probability source.
-    ///   - extraBody: Extra top-level fields to add to each request body.
-    ///   - session: The URL session for requests.
-    ///   - retryPolicy: The retry behavior for eligible HTTP failures.
-    /// - Throws: ``ConfigurationError`` if `extraBody` sets a reserved field
-    ///   or `headers` sets a reserved header.
-    public init(
-        baseURL: URL,
-        path: String = defaultPath,
-        modelID: String,
-        apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? = nil,
-        headers: [String: String] = [:],
-        capabilities: DecisionCapabilities = DecisionCapabilities(),
-        extraBody: [String: JSONValue] = [:],
-        session: URLSession = URLSession(configuration: .default),
-        retryPolicy: RetryPolicy = .default
-    ) throws {
-        if let key = Self.reservedBodyField(in: extraBody) {
-            throw ConfigurationError(kind: .reservedBodyField, key: key)
-        }
-        if let name = Self.reservedHeader(in: headers) {
-            throw ConfigurationError(kind: .reservedHeader, key: name)
-        }
-        self.init(
-            baseURL: baseURL,
-            path: path,
-            modelID: modelID,
-            tokenProvider: tokenProvider,
-            requiresAPIKey: false,
-            headers: headers,
-            capabilities: capabilities,
-            imageEncoding: nil,
             extraBody: extraBody,
             session: session,
             retryPolicy: retryPolicy
@@ -693,7 +633,7 @@ extension SystemOneDecisionModel {
 extension SystemOneDecisionModel {
     /// An error in the configuration of a System One model.
     ///
-    /// ``SystemOneDecisionModel/init(baseURL:path:modelID:apiKey:headers:capabilities:extraBody:session:retryPolicy:)``
+    /// ``SystemOneDecisionModel/init(baseURL:path:modelID:apiKey:headers:capabilities:imageEncoding:extraBody:session:retryPolicy:)``
     /// throws this error before it creates the model.
     /// A request whose ``SystemOneDecisionModel/CustomOptions`` set a reserved key
     /// throws a ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``

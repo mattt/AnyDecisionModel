@@ -10,12 +10,6 @@ import HTTPTypes
 /// To use other options for one call, pass `options:` to that call.
 /// The value replaces the session's options for the call;
 /// the two values are not merged.
-/// Each method that takes `options:` has an overload without it,
-/// with the signature of version 0.9,
-/// which uses the session's options.
-/// The overloads with `options:` are disfavored,
-/// so a reference to a method without a type annotation,
-/// such as `session.score`, resolves to the version 0.9 signature.
 ///
 /// ```swift
 /// let model = MLXDecisionModel(modelID: "mlx-community/Qwen3-4B-Instruct-2507-4bit")
@@ -37,28 +31,18 @@ public final class DecisionSession: Sendable {
 
     private let executor: any DecisionModelExecutor
 
-    /// Creates a session with options.
+    /// Creates a session.
     ///
     /// - Parameters:
     ///   - model: The model that answers the questions.
     ///   - state: The state that every question is about.
     ///   - options: The options to send with each request
     ///     that does not pass its own options.
-    @_disfavoredOverload
-    public init(model: any DecisionModel, state: DecisionState, options: DecisionOptions) {
+    public init(model: any DecisionModel, state: DecisionState, options: DecisionOptions = DecisionOptions()) {
         self.model = model
         self.state = state
         self.options = options
         self.executor = model.makeExecutor()
-    }
-
-    /// Creates a session with default options.
-    ///
-    /// - Parameters:
-    ///   - model: The model that answers the questions.
-    ///   - state: The state that every question is about.
-    public convenience init(model: any DecisionModel, state: DecisionState) {
-        self.init(model: model, state: state, options: DecisionOptions())
     }
 
     /// Checks a batch against the model's capabilities,
@@ -102,29 +86,7 @@ public final class DecisionSession: Sendable {
         try await executor.prewarm(for: state)
     }
 
-    /// Answers a batch of independent questions with the session's options.
-    ///
-    /// The session checks the batch against the model's ``DecisionModel/capabilities``
-    /// before it asks the model to do any work.
-    ///
-    /// A problem that belongs to one question,
-    /// such as a refusal or a malformed answer,
-    /// fails only that question's ``Decision``.
-    ///
-    /// - Parameter questions: The questions.
-    /// - Returns: A response with one decision for each question, in the order of the questions.
-    /// - Throws: ``DecisionError`` if a question is invalid, the batch exceeds a limit,
-    ///   the backend fails,
-    ///   or the response does not have one decision for each question,
-    ///   or `CancellationError` if the task is cancelled.
-    ///   A remote backend throws the URL session's `URLError`
-    ///   for a request that fails on the way or is cancelled while it is sent.
-    ///   A backend can also throw its own error for an option that it rejects.
-    public func decide(_ questions: [Question]) async throws -> Response {
-        try await decide(questions, options: options)
-    }
-
-    /// Answers a batch of independent questions with options for this request.
+    /// Answers a batch of independent questions.
     ///
     /// The session checks the batch against the model's ``DecisionModel/capabilities``
     /// before it asks the model to do any work.
@@ -135,8 +97,9 @@ public final class DecisionSession: Sendable {
     ///
     /// - Parameters:
     ///   - questions: The questions.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     /// - Returns: A response with one decision for each question, in the order of the questions.
     ///   Each choice answer lists its outcomes in the order of the question's options,
     ///   and each score answer holds the question's levels.
@@ -147,99 +110,64 @@ public final class DecisionSession: Sendable {
     ///   A remote backend throws the URL session's `URLError`
     ///   for a request that fails on the way or is cancelled while it is sent.
     ///   A backend can also throw its own error for an option that it rejects.
-    @_disfavoredOverload
-    public func decide(_ questions: [Question], options: DecisionOptions) async throws -> Response {
+    public func decide(_ questions: [Question], options: DecisionOptions? = nil) async throws -> Response {
         try validate(questions)
         guard !questions.isEmpty else {
             return Response(modelID: model.modelID, decisions: [])
         }
         try Task.checkCancellation()
-        let request = DecisionRequest(state: state, questions: questions, options: options)
+        let request = DecisionRequest(state: state, questions: questions, options: options ?? self.options)
         var response = try await executor.decide(request)
         try response.complete(for: questions)
         return response
     }
 
-    /// Answers one question with the session's options.
-    ///
-    /// - Parameter question: The question.
-    /// - Returns: The answer.
-    /// - Throws: ``DecisionError`` if the question is invalid, the backend fails,
-    ///   or the question's decision fails, for example with a refusal,
-    ///   or `CancellationError` if the task is cancelled.
-    ///   A remote backend throws the URL session's `URLError`
-    ///   for a request that fails on the way or is cancelled while it is sent.
-    public func decide(_ question: Question) async throws -> Answer {
-        try await decide(question, options: options)
-    }
-
-    /// Answers one question with options for this request.
+    /// Answers one question.
     ///
     /// - Parameters:
     ///   - question: The question.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     /// - Returns: The answer.
     /// - Throws: ``DecisionError`` if the question is invalid, the backend fails,
     ///   or the question's decision fails, for example with a refusal,
     ///   or `CancellationError` if the task is cancelled.
     ///   A remote backend throws the URL session's `URLError`
     ///   for a request that fails on the way or is cancelled while it is sent.
-    @_disfavoredOverload
-    public func decide(_ question: Question, options: DecisionOptions) async throws -> Answer {
+    public func decide(_ question: Question, options: DecisionOptions? = nil) async throws -> Answer {
         try await decide([question], options: options).decisions[0].answer
     }
 
-    /// Returns the probability that the answer to a yes-or-no question is "yes",
-    /// with the session's options.
+    /// Returns the probability that the answer to a yes-or-no question is "yes".
     ///
     /// - Parameters:
     ///   - instructions: The question.
     ///   - criteria: Optional descriptions of true and false answers.
-    public func probability(of instructions: String, criteria: BinaryCriteria? = nil) async throws -> Double {
-        try await probability(of: instructions, criteria: criteria, options: options)
-    }
-
-    /// Returns the probability that the answer to a yes-or-no question is "yes",
-    /// with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - criteria: Optional descriptions of true and false answers.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
-    @_disfavoredOverload
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     public func probability(
         of instructions: String,
         criteria: BinaryCriteria? = nil,
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Double {
         try await binary(instructions, criteria: criteria, options: options).probability
     }
 
-    /// Answers a yes-or-no question with the session's options.
+    /// Answers a yes-or-no question.
     ///
     /// - Parameters:
     ///   - instructions: The question.
     ///   - criteria: Optional descriptions of true and false answers.
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     /// - Returns: The probability of "yes" and, if the backend reports one, the confidence.
-    public func binary(_ instructions: String, criteria: BinaryCriteria? = nil) async throws -> Binary {
-        try await binary(instructions, criteria: criteria, options: options)
-    }
-
-    /// Answers a yes-or-no question with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - criteria: Optional descriptions of true and false answers.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
-    /// - Returns: The probability of "yes" and, if the backend reports one, the confidence.
-    @_disfavoredOverload
     public func binary(
         _ instructions: String,
         criteria: BinaryCriteria? = nil,
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Binary {
         let answer = try await decide(.binary(instructions: instructions, criteria: criteria), options: options)
         guard case .binary(let binary) = answer else {
@@ -248,32 +176,19 @@ public final class DecisionSession: Sendable {
         return binary
     }
 
-    /// Selects one case of an enumeration, with the session's options.
+    /// Selects one case of an enumeration.
     ///
     /// - Parameters:
     ///   - instructions: The question.
     ///   - type: The option type. It defaults to the inferred result type.
     ///     It needs at least two cases.
-    public func choice<Option: Choosable>(
-        _ instructions: String,
-        from type: Option.Type = Option.self
-    ) async throws -> Choice<Option> {
-        try await choice(instructions, from: type, options: options)
-    }
-
-    /// Selects one case of an enumeration, with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - type: The option type. It defaults to the inferred result type.
-    ///     It needs at least two cases.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
-    @_disfavoredOverload
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     public func choice<Option: Choosable>(
         _ instructions: String,
         from type: Option.Type = Option.self,
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Choice<Option> {
         let cases = Array(Option.allCases)
         return try await choice(
@@ -284,29 +199,19 @@ public final class DecisionSession: Sendable {
         )
     }
 
-    /// Selects one option from a set defined at run time, with the session's options.
+    /// Selects one option from a set defined at run time.
     ///
     /// - Parameters:
     ///   - instructions: The question.
     ///   - choiceOptions: The options to choose from, in display order.
     ///     A choice needs at least two options.
-    public func choice(_ instructions: String, from choiceOptions: [ChoiceOption]) async throws -> Choice<String> {
-        try await choice(instructions, from: choiceOptions, options: options)
-    }
-
-    /// Selects one option from a set defined at run time, with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - choiceOptions: The options to choose from, in display order.
-    ///     A choice needs at least two options.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
-    @_disfavoredOverload
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     public func choice(
         _ instructions: String,
         from choiceOptions: [ChoiceOption],
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Choice<String> {
         try await choice(
             instructions,
@@ -316,7 +221,7 @@ public final class DecisionSession: Sendable {
         )
     }
 
-    /// Selects one value from a set defined at run time, with the session's options.
+    /// Selects one value from a set defined at run time.
     ///
     /// Each value is paired with the option that the model reads.
     /// Use this method for values that are not strings, such as `true` and `false`,
@@ -337,34 +242,16 @@ public final class DecisionSession: Sendable {
     ///   - choiceOptions: The values and their options, in display order.
     ///     A choice needs at least two options,
     ///     and the values must be distinct.
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``
     ///   if two values are equal,
     ///   or another ``DecisionError`` if the question is invalid or the backend fails.
-    @_disfavoredOverload
-    public func choice<Option: Hashable & Sendable>(
-        _ instructions: String,
-        from choiceOptions: [(value: Option, option: ChoiceOption)]
-    ) async throws -> Choice<Option> {
-        try await choice(instructions, from: choiceOptions, options: options)
-    }
-
-    /// Selects one value from a set defined at run time, with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - choiceOptions: The values and their options, in display order.
-    ///     A choice needs at least two options,
-    ///     and the values must be distinct.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
-    /// - Throws: ``DecisionError/invalidQuestion(index:reason:)``
-    ///   if two values are equal,
-    ///   or another ``DecisionError`` if the question is invalid or the backend fails.
-    @_disfavoredOverload
     public func choice<Option: Hashable & Sendable>(
         _ instructions: String,
         from choiceOptions: [(value: Option, option: ChoiceOption)],
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Choice<Option> {
         // `Choice.probability(of:)` returns the first match,
         // so two equal values would hide the second probability.
@@ -383,61 +270,41 @@ public final class DecisionSession: Sendable {
         )
     }
 
-    /// Places the state on an ordinal scale, with the session's options.
+    /// Places the state on an ordinal scale.
     ///
     /// - Parameters:
     ///   - instructions: The question.
     ///   - levels: Level labels, from lowest to highest.
-    public func score(_ instructions: String, levels: [String]) async throws -> Score {
-        try await score(instructions, levels: levels, options: options)
-    }
-
-    /// Places the state on an ordinal scale, with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - levels: Level labels, from lowest to highest.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
-    @_disfavoredOverload
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     public func score(
         _ instructions: String,
         levels: [String],
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Score {
         try await score(instructions, levels: levels.map { ScoreLevel($0) }, options: options)
     }
 
     /// Places the state on an ordinal scale
-    /// with levels that can have descriptions,
-    /// with the session's options.
+    /// with levels that can have descriptions.
     ///
     /// - Parameters:
     ///   - instructions: The question.
     ///   - levels: The levels, from lowest to highest.
-    @_disfavoredOverload
-    public func score(_ instructions: String, levels: [ScoreLevel]) async throws -> Score {
-        try await score(instructions, levels: levels, options: options)
-    }
-
-    /// Places the state on an ordinal scale
-    /// with levels that can have descriptions,
-    /// with options for this request.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - levels: The levels, from lowest to highest.
-    ///   - options: The options for this request.
-    ///     They replace the session's ``options``; the two are not merged.
+    ///   - options: The options for this request,
+    ///     or `nil` to use the session's ``options``.
+    ///     Options for a request replace the session's options; the two are not merged.
     //
     // The levels are generic, not `[ScoreLevel]`,
-    // so that an empty array literal and a reference without a type annotation
-    // select the `[String]` overload, as in version 0.11.
-    @_disfavoredOverload
+    // so that an array of string literals, an empty array literal,
+    // and a reference without a type annotation
+    // select the `[String]` overload,
+    // which the compiler prefers because it is not generic.
     public func score(
         _ instructions: String,
         levels: some Collection<ScoreLevel>,
-        options: DecisionOptions
+        options: DecisionOptions? = nil
     ) async throws -> Score {
         let question = Question.score(ScoreQuestion(instructions: instructions, levels: Array(levels)))
         let answer = try await decide(question, options: options)
@@ -452,7 +319,7 @@ public final class DecisionSession: Sendable {
         _ instructions: String,
         choiceOptions: [ChoiceOption],
         values: [Option],
-        options: DecisionOptions
+        options: DecisionOptions?
     ) async throws -> Choice<Option> {
         let answer = try await decide(.choice(instructions: instructions, options: choiceOptions), options: options)
         guard case .choice(let choice) = answer else {
@@ -724,41 +591,13 @@ extension DecisionSession {
         /// - Parameters:
         ///   - inputTokenCount: The number of input tokens, or `nil` if not reported.
         ///   - outputTokenCount: The number of output tokens, or `nil` if not reported.
-        public init(inputTokenCount: Int? = nil, outputTokenCount: Int? = nil) {
-            self.inputTokenCount = inputTokenCount
-            self.outputTokenCount = outputTokenCount
-        }
-
-        /// Creates a usage record with input token counts by modality.
-        ///
-        /// - Parameters:
-        ///   - inputTokenCount: The number of input tokens, or `nil` if not reported.
-        ///   - outputTokenCount: The number of output tokens, or `nil` if not reported.
-        ///   - inputTokenCountsByModality: The number of input tokens for each modality.
-        @_disfavoredOverload
-        public init(
-            inputTokenCount: Int? = nil,
-            outputTokenCount: Int? = nil,
-            inputTokenCountsByModality: [String: Int] = [:]
-        ) {
-            self.inputTokenCount = inputTokenCount
-            self.outputTokenCount = outputTokenCount
-            self.inputTokenCountsByModality = inputTokenCountsByModality
-        }
-
-        /// Creates a usage record with a cached input token count.
-        ///
-        /// - Parameters:
-        ///   - inputTokenCount: The number of input tokens, or `nil` if not reported.
-        ///   - outputTokenCount: The number of output tokens, or `nil` if not reported.
         ///   - cachedInputTokenCount: The number of input tokens read from a cache,
         ///     or `nil` if not reported.
         ///   - inputTokenCountsByModality: The number of input tokens for each modality.
-        @_disfavoredOverload
         public init(
             inputTokenCount: Int? = nil,
             outputTokenCount: Int? = nil,
-            cachedInputTokenCount: Int?,
+            cachedInputTokenCount: Int? = nil,
             inputTokenCountsByModality: [String: Int] = [:]
         ) {
             self.inputTokenCount = inputTokenCount
