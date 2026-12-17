@@ -13,6 +13,9 @@ import Foundation
 /// and either delay is limited by ``maximumInterval``.
 public struct RetryPolicy: Hashable, Sendable, Sequence {
     /// A strategy that determines how long to wait between retries.
+    #if hasAttribute(nonexhaustive)
+        @nonexhaustive
+    #endif
     public enum Strategy: Hashable, Sendable {
         /// Waits for a constant interval, plus random jitter.
         ///

@@ -9,6 +9,19 @@ import Foundation
 ///
 /// A state is immutable for the lifetime of a session.
 /// Local models can reuse the computation for the state across questions.
+///
+/// More kinds of state can be added.
+/// In a package that depends on this package,
+/// a compiler that has the `nonexhaustive` attribute (Swift 6.4 or later)
+/// reports a `switch` over a state that has no fallback case:
+/// as an error in the Swift 6 language mode,
+/// and as a warning in the Swift 5 language mode.
+/// Add an `@unknown default` case rather than `default`,
+/// so that the compiler still warns about a known case that the `switch` leaves out.
+/// Code in this package, including its tests, needs no such case.
+#if hasAttribute(nonexhaustive)
+    @nonexhaustive
+#endif
 public enum DecisionState: Hashable, Sendable {
     /// A text state.
     case text(String)
@@ -74,6 +87,9 @@ public enum DecisionState: Hashable, Sendable {
 
 extension DecisionState {
     /// A part of a ``DecisionState/segments(_:)`` state.
+    #if hasAttribute(nonexhaustive)
+        @nonexhaustive
+    #endif
     public enum Segment: Hashable, Sendable {
         /// Text.
         case text(String)
@@ -136,6 +152,9 @@ extension DecisionState {
     /// Creating an attachment from a URL does not read the URL.
     public struct Attachment: Hashable, Sendable {
         /// The kind of media in an attachment.
+        #if hasAttribute(nonexhaustive)
+            @nonexhaustive
+        #endif
         public enum Kind: String, Hashable, Sendable, Codable, CaseIterable {
             /// An image, such as a PNG or JPEG file.
             case image
@@ -151,6 +170,9 @@ extension DecisionState {
         }
 
         /// The origin of an attachment's content.
+        #if hasAttribute(nonexhaustive)
+            @nonexhaustive
+        #endif
         public enum Source: Hashable, Sendable {
             /// The bytes of the media and their MIME type (for example, `image/jpeg`).
             case data(Data, mimeType: String)
@@ -254,6 +276,9 @@ extension DecisionState {
 #if canImport(CoreGraphics) && canImport(ImageIO)
     extension DecisionState.Attachment {
         /// An error from converting a platform image to encoded data.
+        #if hasAttribute(nonexhaustive)
+            @nonexhaustive
+        #endif
         public enum ImageEncodingError: Error, Hashable, Sendable {
             /// The image couldn't be converted to PNG data.
             case imageConversionFailed

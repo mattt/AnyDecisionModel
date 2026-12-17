@@ -782,6 +782,12 @@ struct GeminiDecisionModelTests {
         #expect(host.recorded.isEmpty)
     }
 
+    /// Gemini lists the attachment kinds that it reads,
+    /// so a kind that a later version adds is not claimed without a check.
+    @Test func capabilitiesListTheFourAttachmentKinds() {
+        #expect(GeminiDecisionModel().capabilities.supportedAttachmentKinds == [.image, .audio, .video, .document])
+    }
+
     @Test func questionLimitIsACapability() async throws {
         let host = StubURLProtocol.Host()
         let model = makeModel(host)

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 import AnyDecisionModel
@@ -52,16 +53,20 @@ private struct ExternalDecisionModel: DecisionModel {
     }
 }
 
-/// Checks that a client in another module can build every question and answer
-/// and match every case, with `@unknown default` for kinds that later versions add.
+/// Checks that a client in another module can build every question, answer, and state,
+/// and match every case of `Question`, `Answer`, `DecisionState`,
+/// `DecisionState.Segment`, `DecisionState.Attachment.Kind`,
+/// `DecisionState.Attachment.Source`, `GeminiDecisionModel.MediaResolution`,
+/// and `RetryPolicy.Strategy`,
+/// with `@unknown default` for the cases that later versions add.
 ///
 /// This file uses a plain import, so it sees only the public API.
 /// The test target is in the same package as the library,
 /// so the compiler does not require `@unknown default` here,
 /// and these tests would compile without `@nonexhaustive`.
-/// They check that the public API is enough to write such a client,
-/// not that the compiler requires the default case;
-/// only a client in another package that builds with Swift 6.4 or later must write it.
+/// They check that the public API is enough to write such a client.
+/// `NonexhaustiveEnumTests` checks that the compiler requires the default case
+/// in a client in another package.
 @Suite("External client")
 struct ExternalClientTests {
     /// Every question kind, built from its payload.
@@ -170,6 +175,109 @@ struct ExternalClientTests {
         }
         #expect(score.levels[1].description == "The customer threatens to leave.")
         #expect(score.mostLikelyLevelIndex == 1)
+    }
+
+    /// Returns a description of a state, as a client's `switch` would.
+    func describe(_ state: DecisionState) -> String {
+        switch state {
+        case .text(let text):
+            "text \(text)"
+        case .json:
+            "json"
+        case .segments(let segments):
+            "segments \(segments.map(describe))"
+        @unknown default:
+            "unknown"
+        }
+    }
+
+    /// Returns a description of a segment, as a client's `switch` would.
+    func describe(_ segment: DecisionState.Segment) -> String {
+        switch segment {
+        case .text(let text):
+            "text \(text)"
+        case .attachment(let attachment):
+            "\(describe(attachment.kind)) \(describe(attachment.source))"
+        @unknown default:
+            "unknown"
+        }
+    }
+
+    /// Returns a description of an attachment kind, as a client's `switch` would.
+    func describe(_ kind: DecisionState.Attachment.Kind) -> String {
+        switch kind {
+        case .image: "image"
+        case .audio: "audio"
+        case .video: "video"
+        case .document: "document"
+        @unknown default: "unknown"
+        }
+    }
+
+    /// Returns a description of an attachment source, as a client's `switch` would.
+    func describe(_ source: DecisionState.Attachment.Source) -> String {
+        switch source {
+        case .data(let data, let mimeType):
+            "\(data.count) bytes of \(mimeType)"
+        case .url(let url, let mimeType):
+            "\(url.lastPathComponent) as \(mimeType)"
+        @unknown default:
+            "unknown"
+        }
+    }
+
+    @Test func clientMatchesEveryStateSegmentAndAttachment() {
+        let states: [DecisionState] = [
+            .text("The checkout is down."),
+            .json(["order": 42]),
+            .segments([
+                .text("A receipt:"),
+                .attachment(DecisionState.Attachment(imageData: Data([1, 2, 3]), mimeType: "image/png")),
+                .attachment(
+                    DecisionState.Attachment(
+                        audioURL: URL(string: "https://example.com/call.mp3")!,
+                        mimeType: "audio/mpeg"
+                    )
+                ),
+                .attachment(DecisionState.Attachment(videoData: Data(), mimeType: "video/mp4")),
+                .attachment(DecisionState.Attachment(documentURL: URL(string: "https://example.com/terms.pdf")!)),
+            ]),
+        ]
+        #expect(
+            states.map(describe) == [
+                "text The checkout is down.",
+                "json",
+                #"segments ["text A receipt:", "image 3 bytes of image/png", "audio call.mp3 as audio/mpeg", "video 0 bytes of video/mp4", "document terms.pdf as application/pdf"]"#,
+            ]
+        )
+    }
+
+    @Test func clientMatchesEveryOptionCase() {
+        func describe(_ resolution: GeminiDecisionModel.MediaResolution) -> String {
+            switch resolution {
+            case .low: "low"
+            case .medium: "medium"
+            case .high: "high"
+            case .ultraHigh: "ultra high"
+            @unknown default: "unknown"
+            }
+        }
+        func describe(_ strategy: RetryPolicy.Strategy) -> String {
+            switch strategy {
+            case .constant(let duration, _): "constant \(duration)"
+            case .exponential(let base, let multiplier, _): "exponential \(base) \(multiplier)"
+            @unknown default: "unknown"
+            }
+        }
+
+        #expect(
+            GeminiDecisionModel.MediaResolution.allCases.map(describe) == ["low", "medium", "high", "ultra high"]
+        )
+        #expect(
+            [RetryPolicy.Strategy.constant(duration: 1), .exponential(base: 2, multiplier: 3)].map(describe) == [
+                "constant 1.0", "exponential 2.0 3.0",
+            ]
+        )
     }
 
     @Test func typedResultsUseThePublicInitializers() {
