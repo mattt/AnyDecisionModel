@@ -86,10 +86,10 @@ public struct OpenAIDecisionModel: DecisionModel, CustomStringConvertible {
     /// The largest number of levels in a score question.
     static let maximumScoreLevels = 10
 
-    /// The largest number of characters in a `prompt_cache_key`.
+    /// The largest number of Unicode scalars in a `prompt_cache_key`.
     static let maximumCacheKeyLength = 64
 
-    /// The largest number of characters in a `safety_identifier`.
+    /// The largest number of Unicode scalars in a `safety_identifier`.
     static let maximumUserIDLength = 128
 
     /// The API base URL.
@@ -242,20 +242,25 @@ public struct OpenAIDecisionModel: DecisionModel, CustomStringConvertible {
         body["model"] = .string(modelID)
         body["input"] = try input(state, imageDetail: custom.imageDetail)
         body["questions"] = .array(questions.map(question))
+        // OpenAI documents the limits as JSON Schema `maxLength` values.
+        // Count Unicode scalars, as the Gemini backend does for option names,
+        // not grapheme clusters, which can hold several scalars.
         if let cacheKey = options.cacheKey {
-            guard cacheKey.count <= maximumCacheKeyLength else {
+            let length = cacheKey.unicodeScalars.count
+            guard length <= maximumCacheKeyLength else {
                 throw DecisionError.unsupportedOption(
-                    "OpenAI accepts a cache key of at most \(maximumCacheKeyLength) characters, "
-                        + "not \(cacheKey.count)."
+                    "OpenAI accepts a cache key of at most \(maximumCacheKeyLength) Unicode scalars, "
+                        + "not \(length)."
                 )
             }
             body["prompt_cache_key"] = .string(cacheKey)
         }
         if let userID = options.userID {
-            guard userID.count <= maximumUserIDLength else {
+            let length = userID.unicodeScalars.count
+            guard length <= maximumUserIDLength else {
                 throw DecisionError.unsupportedOption(
-                    "OpenAI accepts a user ID of at most \(maximumUserIDLength) characters, "
-                        + "not \(userID.count)."
+                    "OpenAI accepts a user ID of at most \(maximumUserIDLength) Unicode scalars, "
+                        + "not \(length)."
                 )
             }
             body["safety_identifier"] = .string(userID)

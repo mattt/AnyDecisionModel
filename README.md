@@ -1336,8 +1336,11 @@ OpenAI documents no limit on the number of images, so only OpenAI checks it.
 `imageDetail` is `low`, `high`, `auto`, or `original`;
 without it, OpenAI uses `auto`.
 
-`DecisionOptions.cacheKey` is sent as `prompt_cache_key`, of at most 64 characters,
-and `userID` as `safety_identifier`, of at most 128 characters.
+`DecisionOptions.cacheKey` is sent as `prompt_cache_key`,
+and `userID` as `safety_identifier`.
+OpenAI documents limits of 64 and 128 characters,
+which the model counts as Unicode scalars, as the Gemini backend does for option names.
+How OpenAI counts them is not verified.
 Use `extraBody` in the custom options for other request fields,
 such as `prompt_cache_options`.
 It cannot set `model`, `input`, `questions`, `prompt_cache_key`, or `safety_identifier`.

@@ -842,19 +842,46 @@ struct OpenAIDecisionModelTests {
         #expect(host.recorded.isEmpty)
     }
 
-    @Test func rejectsOverlongCacheKeyAndUserID() async throws {
+    /// A grapheme cluster of two Unicode scalars: "e" and a combining acute accent.
+    private static let accentedE = "e\u{301}"
+
+    @Test func acceptsCacheKeyAndUserIDAtTheLimits() async throws {
+        // 64 and 128 Unicode scalars, in 32 and 64 grapheme clusters.
+        let cacheKey = String(repeating: Self.accentedE, count: 32)
+        let userID = String(repeating: Self.accentedE, count: 64)
+        #expect(cacheKey.unicodeScalars.count == 64)
+        #expect(userID.unicodeScalars.count == 128)
+
+        let text = try await requestText(
+            questions: [damaged],
+            options: DecisionOptions(cacheKey: cacheKey, userID: userID)
+        )
+        let body = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(body["prompt_cache_key"] as? String == cacheKey)
+        #expect(body["safety_identifier"] as? String == userID)
+    }
+
+    @Test func rejectsCacheKeyAndUserIDOverTheLimits() async throws {
         let host = StubURLProtocol.Host()
         let session = DecisionSession(model: makeModel(host), state: "ticket")
+        // 65 and 129 Unicode scalars, in 33 and 65 grapheme clusters.
+        let cacheKey = String(repeating: Self.accentedE, count: 32) + "k"
+        let userID = String(repeating: Self.accentedE, count: 64) + "u"
 
         await expectDecisionError(
-            .unsupportedOption("OpenAI accepts a cache key of at most 64 characters, not 65.")
+            .unsupportedOption("OpenAI accepts a cache key of at most 64 Unicode scalars, not 65.")
         ) {
-            try await session.decide([damaged], options: DecisionOptions(cacheKey: String(repeating: "k", count: 65)))
+            try await session.decide([damaged], options: DecisionOptions(cacheKey: cacheKey))
         }
         await expectDecisionError(
-            .unsupportedOption("OpenAI accepts a user ID of at most 128 characters, not 129.")
+            .unsupportedOption("OpenAI accepts a user ID of at most 128 Unicode scalars, not 129.")
         ) {
-            try await session.decide([damaged], options: DecisionOptions(userID: String(repeating: "u", count: 129)))
+            try await session.decide([damaged], options: DecisionOptions(userID: userID))
+        }
+        await expectDecisionError(
+            .unsupportedOption("OpenAI accepts a cache key of at most 64 Unicode scalars, not 65.")
+        ) {
+            try await session.decide([damaged], options: DecisionOptions(cacheKey: String(repeating: "k", count: 65)))
         }
         #expect(host.recorded.isEmpty)
     }
