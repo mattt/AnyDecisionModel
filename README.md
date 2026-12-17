@@ -218,13 +218,41 @@ let response = try await session.decide([
     ),
 ])
 
-response.answers[1]   // The Answer to the choice question
-response.usage        // Input and output token counts
-response.diagnostics  // Local diagnostics, in the order of the questions
+try response.decisions[1].answer  // The Answer to the choice question
+try response.answers()           // Every Answer, in the order of the questions
+response[id: "anger"]            // The Decision for the score question
+response.usage                   // Token counts that the backend reports
+response.metadata                // Provider fields with no typed property
 ```
 
-Answers come back in the order of the questions,
+A response holds one `Decision` for each question, in the order of the questions,
 and the position of a question in the batch does not change its result.
+A decision's `result` is the answer or the `DecisionError` for that question,
+and its `diagnostics` hold local measurements, if the backend reports any.
+`decision.answer` returns the answer or throws the decision's error,
+and `response.answers()` throws the error of the first decision that failed.
+A problem that belongs to one question fails only that question's decision,
+and its error's `questionIndex` is the question's position:
+
+- An answer whose kind differs from the question's kind,
+  or whose probability, total, score, or confidence is out of range,
+  or whose options don't match the question's options,
+  fails with the kind `invalidResponse`.
+- An answer missing from a System One or Gemini response
+  fails with the kind `invalidResponse`.
+  An answer for a question that the request didn't send is ignored.
+- An answer that can't be decoded, such as one of an unknown type like `box`,
+  fails with the kind `decodingError`.
+- A `refusal` answer from a System One server fails with the kind `refusal`.
+
+A problem with the whole request still throws from `decide(_:)`:
+an invalid or unsupported question, found before the request is sent,
+a transport or HTTP failure, a blocked input,
+a response body that can't be decoded,
+or a response that doesn't have one decision for each question.
+The methods that ask one question,
+`decide(_:)` with one question, `probability(of:)`, `binary(_:)`, `choice(_:from:)`, and `score(_:levels:)`,
+throw the question's error.
 A question can have an `id`.
 A question without one has its position as its identifier,
 as a decimal string such as `"0"`,
@@ -247,7 +275,7 @@ With Swift 6.2, the compiler doesn't require it,
 but a later case would then break the build of your package:
 
 ```swift
-for answer in response.answers {
+for answer in try response.answers() {
     switch answer {
     case .binary(let binary):
         print(binary.probability, binary.confidence ?? .nan)
@@ -266,10 +294,41 @@ and a score answer holds the question's levels.
 `session.binary(_:criteria:)` returns a `Binary`,
 with the probability of "yes" and, if the backend reports one, a confidence.
 A session accepts a binary confidence from -0.01 through 1.01, unchanged.
-A remote binary confidence outside that range fails the whole batch
+A remote binary confidence outside that range fails the answer's decision
 with `DecisionError.invalidResponse`,
 and one that isn't a number fails it with the kind `decodingError`,
-even when you call `probability(of:)`.
+so `probability(of:)` throws, even though it doesn't return the confidence.
+
+`Usage` counts are optional:
+a count is `nil` if the backend doesn't report it,
+so that a missing count is never read as zero.
+`cachedInputTokenCount` is the part of `inputTokenCount` that the backend read from a cache.
+System One servers report it as `cached_tokens`;
+the MLX, MLX decision head, and Core AI backends add the cached counts of their decisions' diagnostics,
+and the llama.cpp backend, which has no prefix cache, reports 0.
+Each field of `Diagnostics` is also optional.
+
+#### Migrating responses from version 0.11
+
+A response holds decisions in place of answers and a parallel array of diagnostics:
+
+- `response.answers[1]` becomes `try response.decisions[1].answer` or `try response.answers()[1]`.
+  The first form throws only that question's error,
+  and the second throws the first error in the batch.
+- `response.diagnostics[i]` becomes `response.decisions[i].diagnostics`,
+  which is optional, as are its four fields.
+- `response.usage.inputTokenCount` and `outputTokenCount` are `Int?`,
+  and `Usage()` has `nil` counts, not 0.
+  Unwrap them, as in `response.usage.inputTokenCount ?? 0`, where 0 is the right default.
+- `Response` and `Decision` are not `Equatable` or `Hashable`,
+  because `DecisionError` is not.
+  Compare `try response.answers()` or a decision's `answer`.
+- A batch with a refusal or a malformed answer no longer throws from `decide(_:)`.
+  Check each decision, or call `answers()` to throw as before.
+- A backend builds a response with
+  `Response(modelID:decisions:usage:metadata:)`,
+  wrapping each answer as `Decision(.success(answer), diagnostics: diagnostics)`.
+  `Response(modelID:answers:usage:diagnostics:)` is removed.
 
 #### Migrating from version 0.11
 
@@ -310,7 +369,7 @@ Code that matches the cases of `Question` or `Answer` needs these changes:
   use a closure, as in `let make: (Double) -> Answer = { .binary(Binary(probability: $0)) }`.
 - Version 0.11 ignored a remote binary answer's `confidence`.
   Now a confidence outside -0.01 through 1.01, or one that isn't a number,
-  fails the whole batch, as an out-of-range choice or score confidence already did.
+  fails the answer's decision, as an out-of-range choice or score confidence does.
 
 A model's `capabilities` declare its limits,
 such as the kinds of questions it answers,
@@ -887,6 +946,10 @@ let model = try SystemOneDecisionModel(
 
 The model sends the API key, if any, as a bearer token.
 The session checks each batch against `capabilities` before it sends a request.
+The response's `metadata` keeps the top-level fields that the model doesn't read,
+and the `usage` fields other than `input_tokens`, `output_tokens`, and `cached_tokens`
+in an object under the key `usage`.
+An answer's `label_mass` becomes its decision's `diagnostics.allowedAnswerMass`.
 `extraBody` cannot set `model`, `state`, `questions`, or `images`,
 and `headers` cannot set `Authorization` or `Content-Type`;
 the initializer throws `SystemOneDecisionModel.ConfigurationError`,
@@ -1192,8 +1255,25 @@ Build each answer with a public initializer,
 such as `.binary(Binary(probability: 0.92))`,
 `.choice(Choice(value: "billing", distribution: outcomes, confidence: 0.5))`,
 or `.score(Score(value: 1.2, probabilities: [0.1, 0.6, 0.3], confidence: 0.4))`.
-The session orders a choice's outcomes as the question's options
-and fills in a score's levels,
+Return one decision for each question, in the order of the questions:
+
+```swift
+return DecisionSession.Response(
+    modelID: "my-model",
+    decisions: answers.map { DecisionSession.Decision(.success($0)) },
+    usage: DecisionSession.Usage(inputTokenCount: inputTokens)
+)
+```
+
+Put an error that belongs to one question, such as a refusal,
+in that question's decision with `.failure(error)`,
+and throw an error that concerns the whole request.
+Leave a `Usage` or `Diagnostics` field `nil` if the backend doesn't measure it,
+and put provider fields that have no typed property in `metadata`.
+The session checks each answer against its question,
+orders a choice's outcomes as the question's options,
+fills in a score's levels,
+and sets each decision's `id` and each error's `questionIndex`,
 so the executor can list the outcomes in any order and leave the levels out.
 Add an `@unknown default` case to a `switch` over `request.questions`,
 and throw `DecisionError.unsupportedQuestion` there.
@@ -1238,9 +1318,9 @@ Jev, other System One servers, and Gemini compute confidence with their own form
 so do not compare confidence values between backends.
 A remote binary answer has a confidence of `nil` if the server sends none or sends `null`.
 A remote binary confidence outside -0.01 through 1.01, or one that isn't a number,
-fails the whole batch.
+fails the answer's decision.
 
-Each local answer also reports an allowed-answer mass in `DecisionSession.Diagnostics`:
+Each local answer also reports an allowed-answer mass in its decision's `diagnostics`:
 the share of next-token probability that fell on the answer labels before normalization.
 A low value means that the model wanted to reply with something else.
 
