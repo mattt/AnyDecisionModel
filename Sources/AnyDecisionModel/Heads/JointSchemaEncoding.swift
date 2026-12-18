@@ -145,8 +145,8 @@ enum JointSchemaEncoding {
     /// Strings are used as they are.
     /// Other values are rendered like Python's
     /// `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
-    /// Numbers are stored as `Double`,
-    /// so integral values with a magnitude below 2^53 render as integers.
+    /// A ``JSONValue/int(_:)`` renders as a Python `int`,
+    /// and a ``JSONValue/double(_:)`` as a Python `float`, such as `27.0`.
     static func render(_ value: JSONValue) -> String {
         if case .string(let text) = value {
             return text
@@ -162,8 +162,10 @@ enum JointSchemaEncoding {
             output += "null"
         case .bool(let value):
             output += value ? "true" : "false"
-        case .number(let value):
-            output += pythonNumber(value)
+        case .int(let value):
+            output += String(value)
+        case .double(let value):
+            output += PythonJSON.float(value)
         case .string(let value):
             appendString(value, to: &output)
         case .array(let values):
@@ -183,19 +185,6 @@ enum JointSchemaEncoding {
             }
             output += "}"
         }
-    }
-
-    /// Returns a number as Python's `json.dumps` writes it.
-    private static func pythonNumber(_ value: Double) -> String {
-        if value.isNaN { return "NaN" }
-        if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
-        if value == 0, value.sign == .minus { return "-0.0" }
-        if value == value.rounded(), abs(value) < 0x1p53 {
-            return String(Int64(value))
-        }
-        // Swift and Python both write the shortest representation that round-trips,
-        // with the same switch to exponent notation.
-        return value.description
     }
 
     /// Appends a quoted string, escaped as Python's `json.dumps` escapes it with `ensure_ascii=False`.

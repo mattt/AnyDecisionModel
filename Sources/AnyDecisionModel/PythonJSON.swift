@@ -3,11 +3,9 @@ import Foundation
 /// Writes JSON as Python's `json.dumps(value, ensure_ascii=False)` does,
 /// for prompts that model repositories build with Python.
 ///
-/// `JSONValue` differs from Python's values in two ways that affect the text.
+/// A ``JSONValue/int(_:)`` is written as a Python `int`,
+/// and a ``JSONValue/double(_:)`` as a Python `float`, by ``float(_:)``.
 /// `JSONValue` objects have no key order, so object keys are sorted by code point.
-/// `JSONValue` keeps every number as a `Double`,
-/// so ``number(_:)`` writes whole numbers below 2^53 as integers,
-/// where Python keeps a `float` such as `27.0` or `-0.0` as it is.
 enum PythonJSON {
     /// Encodes a JSON value.
     ///
@@ -26,8 +24,10 @@ enum PythonJSON {
             return "null"
         case .bool(let value):
             return value ? "true" : "false"
-        case .number(let value):
-            return number(value)
+        case .int(let value):
+            return String(value)
+        case .double(let value):
+            return float(value)
         case .string(let value):
             return string(value)
         case .array(let elements):
@@ -79,20 +79,15 @@ enum PythonJSON {
         return result + "\""
     }
 
-    /// Encodes a number as Python writes it in JSON, as far as a `Double` allows.
+    /// Encodes a number as Python writes a `float` in JSON,
+    /// which is Python's `repr` of the `float`,
+    /// such as `27.0`, `-0.0`, `89.5`, `1e-05`, or `1e+16`.
     ///
-    /// `JSONValue` keeps every number as a `Double`,
-    /// so it can't tell a Python `int` from a `float` with the same value.
-    /// A whole number below 2^53 in magnitude is written as an `int`:
-    /// `27.0` as `27` and `-0.0` as `0`, where Python writes `27.0` and `-0.0` for a `float`.
-    /// Any other number is written as Python's `repr` of a `float`, such as `89.5` or `1e-05`,
-    /// so the integer 2^53 is written as `9007199254740992.0`.
-    static func number(_ value: Double) -> String {
+    /// NaN and the infinities are written as `NaN`, `Infinity`, and `-Infinity`,
+    /// as Python's `json.dumps` writes them by default.
+    static func float(_ value: Double) -> String {
         if value.isNaN { return "NaN" }
         if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
-        if value == value.rounded(), abs(value) < 0x1p53 {
-            return String(Int64(value))
-        }
 
         // Swift and Python both print the shortest digits that round-trip.
         // Read those digits and the decimal exponent from Swift's text,
@@ -120,7 +115,7 @@ enum PythonJSON {
 
         // Each layout is interpolated from typed parts,
         // because Swift 6.2 is slow to type-check long chains of `+`.
-        let sign: String = value < 0 ? "-" : ""
+        let sign: String = value.sign == .minus ? "-" : ""
         if -4 < decimalPoint, decimalPoint <= 16 {
             if decimalPoint <= 0 {
                 let zeros = String(repeating: "0", count: -decimalPoint)

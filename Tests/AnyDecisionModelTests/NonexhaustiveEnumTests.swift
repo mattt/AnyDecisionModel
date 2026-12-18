@@ -77,7 +77,7 @@
         /// An exhaustive `switch` over `JSONValue`, which stays exhaustive.
         static let control = """
             func f(_ x: JSONValue) -> Int {
-                switch x { case .null: 0; case .bool: 1; case .number: 2; case .string: 3; case .array: 4; case .object: 5 }
+                switch x { case .null: 0; case .bool: 1; case .int: 2; case .double: 3; case .string: 4; case .array: 5; case .object: 6 }
             }
             """
 

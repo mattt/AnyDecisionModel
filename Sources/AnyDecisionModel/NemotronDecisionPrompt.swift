@@ -16,7 +16,9 @@ import Foundation
 /// at the temperature that `decision.json` sets for the question type.
 ///
 /// A JSON state can differ from `decision_utils.py`'s in two ways that `JSONValue` causes:
-/// object keys are sorted, and whole numbers below 2^53 are written as integers.
+/// object keys are sorted,
+/// and a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+/// is written as an integer.
 /// See ``PythonJSON``.
 ///
 /// The helpers here do not depend on MLX,
@@ -279,10 +281,10 @@ enum NemotronDecisionPrompt {
     /// Returns whether every number in a JSON value is finite.
     private static func isFinite(_ value: JSONValue) -> Bool {
         switch value {
-        case .number(let number): number.isFinite
+        case .double(let number): number.isFinite
         case .array(let values): values.allSatisfy(isFinite)
         case .object(let values): values.values.allSatisfy(isFinite)
-        case .null, .bool, .string: true
+        case .null, .bool, .int, .string: true
         }
     }
 

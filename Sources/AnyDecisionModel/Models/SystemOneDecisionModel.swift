@@ -443,7 +443,7 @@ extension SystemOneDecisionModel {
     ) -> SystemOneDecisionModel {
         var extraBody: [String: JSONValue] = [:]
         if let keepAlive {
-            extraBody["keep_alive"] = .number(keepAlive)
+            extraBody["keep_alive"] = .double(keepAlive)
         }
         return SystemOneDecisionModel(
             baseURL: baseURL,

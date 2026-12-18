@@ -253,7 +253,7 @@ struct OpenAIDecisionModelTests {
     @Test func jsonThatCannotBeEncodedThrowsBeforeSending() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: response(predicateAnswer))
-        let session = DecisionSession(model: makeModel(host), state: .json([1, .number(.infinity)]))
+        let session = DecisionSession(model: makeModel(host), state: .json([1, .double(.infinity)]))
 
         do {
             _ = try await session.decide([damaged])

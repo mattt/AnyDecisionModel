@@ -201,7 +201,7 @@ struct SystemOneDecisionModelTests {
         let question = SystemOneQuestion(.binary(instructions: "Q?"))
         let state = SystemOneRequest(
             model: "my-model",
-            state: .json(["score": .number(.nan)]),
+            state: .json(["score": .double(.nan)]),
             questions: [question]
         )
         #expect(try invalidValuePath(of: state) == ["state", "score"])
@@ -210,7 +210,7 @@ struct SystemOneDecisionModelTests {
             model: "my-model",
             state: "ticket",
             questions: [question],
-            extraBody: ["sampling": ["score": .number(.infinity)]]
+            extraBody: ["sampling": ["score": .double(.infinity)]]
         )
         #expect(try invalidValuePath(of: extraBody) == ["sampling", "score"])
     }
@@ -220,7 +220,7 @@ struct SystemOneDecisionModelTests {
         let model = try SystemOneDecisionModel(
             baseURL: host.baseURL,
             modelID: "my-model",
-            extraBody: ["sampling": ["score": .number(.nan)]],
+            extraBody: ["sampling": ["score": .double(.nan)]],
             session: StubURLProtocol.makeSession()
         )
         let session = DecisionSession(model: model, state: "ticket")
@@ -636,6 +636,37 @@ struct SystemOneDecisionModelTests {
         #expect(response.metadata == ["id": "r", "usage": ["cost_details": ["upstream": 0.1]]])
     }
 
+    @Test func integersAbove2To53RoundTripInExtraBodyAndMetadata() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(
+            json: """
+                {"model": "m", "answers": {"0": {"noul": 0.5}}, "id": 9007199254740993,
+                 "usage": {"input_tokens": 3, "credits": 9223372036854775807}}
+                """
+        )
+        let model = try makeModel(host, extraBody: ["seed": .int((1 << 53) + 1), "limit": .int(.max)])
+        let session = DecisionSession(model: model, state: .json(["id": .int(-(1 << 53) - 1)]))
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        let body = String(decoding: try #require(host.recorded.first).body, as: UTF8.self)
+        #expect(body.contains(#""limit":9223372036854775807"#))
+        #expect(body.contains(#""seed":9007199254740993"#))
+        #expect(body.contains(#""state":{"id":-9007199254740993}"#))
+        #expect(response.metadata == ["id": .int(9_007_199_254_740_993), "usage": ["credits": .int(.max)]])
+    }
+
+    /// An integer outside the range of `Int` becomes the nearest `Double`.
+    @Test func metadataKeepsAnIntegerAboveIntMaxAsADouble() async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}}, "id": 9223372036854775808}"#)
+        let session = DecisionSession(model: try makeModel(host), state: "ticket")
+
+        let response = try await session.decide([.binary(instructions: "A?")])
+
+        #expect(response.metadata == ["id": .double(0x1p63)])
+    }
+
     @Test func answerForAKeyThatWasNotSentIsIgnored() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(
@@ -776,7 +807,7 @@ struct SystemOneDecisionModelTests {
         #expect(model.capabilities == DecisionCapabilities(probabilitySource: .unspecified))
 
         let keptAlive = SystemOneDecisionModel.ollama(modelID: "nimble", apiKey: nil, keepAlive: -1)
-        #expect(keptAlive.extraBody == ["keep_alive": -1])
+        #expect(keptAlive.extraBody == ["keep_alive": .double(-1)])
     }
 
     @Test func jevFactoryRequiresAPIKey() async throws {

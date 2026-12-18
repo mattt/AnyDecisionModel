@@ -40,8 +40,46 @@ struct EncodingFixture: Decodable {
     var cases: [Case]
     var renders: [Render]
 
+    /// Reads the fixture.
+    ///
+    /// Each render value is read with `JSONSerialization`,
+    /// which keeps a Python `float` such as `-0.0` or `1e+16` as a floating-point number,
+    /// where `JSONDecoder` reads it as an integer.
     static func load() throws -> EncodingFixture {
-        try JSONDecoder().decode(EncodingFixture.self, from: fixtureData("encoding.json"))
+        let data = try fixtureData("encoding.json")
+        var fixture = try JSONDecoder().decode(EncodingFixture.self, from: data)
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let renders = try #require(object["renders"] as? [[String: Any]])
+        try #require(renders.count == fixture.renders.count)
+        for (index, render) in renders.enumerated() {
+            fixture.renders[index].value = try pythonValue(try #require(render["value"]))
+        }
+        return fixture
+    }
+}
+
+/// Converts a value from `JSONSerialization` to a JSON value,
+/// with ``JSONValue/double(_:)`` for each number that the JSON text writes as a float.
+private func pythonValue(_ value: Any) throws -> JSONValue {
+    switch value {
+    case is NSNull:
+        return .null
+    case let value as String:
+        return .string(value)
+    case let values as [Any]:
+        return .array(try values.map(pythonValue))
+    case let members as [String: Any]:
+        return .object(try members.mapValues(pythonValue))
+    case let number as NSNumber:
+        // `JSONSerialization` makes Booleans with the type `c`
+        // and floating-point numbers with the type `d`, on macOS and Linux.
+        switch String(cString: number.objCType) {
+        case "c": return .bool(number.boolValue)
+        case "d", "f": return .double(number.doubleValue)
+        default: return .int(number.intValue)
+        }
+    default:
+        throw CocoaError(.coderReadCorrupt)
     }
 }
 
@@ -142,7 +180,7 @@ struct JointSchemaEncodingTests {
 
     @Test func nonFiniteNumbersRenderLikePython() {
         #expect(
-            JointSchemaEncoding.render([.number(.nan), .number(.infinity), .number(-.infinity)])
+            JointSchemaEncoding.render([.double(.nan), .double(.infinity), .double(-.infinity)])
                 == "[NaN,Infinity,-Infinity]"
         )
     }

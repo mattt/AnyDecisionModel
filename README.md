@@ -670,16 +670,18 @@ and for each answer the largest log-probability among its token variants,
 followed by a softmax.
 `systemPrompt` and `closedThinkFallback` don't apply.
 A JSON state can differ from what `prompt.py` writes in two ways,
-because of how `JSONValue` stores values:
+because of how `JSONValue` stores and decodes values:
 
 - d1 orders the keys of a JSON object as given,
   but `JSONValue` objects have no key order,
   so the model writes a JSON state with sorted keys.
-- `JSONValue` keeps every number as a `Double`,
-  so the model writes a whole number below 2^53 as an integer,
-  such as `27.0` as `27` and `-0.0` as `0`.
-  Python's JSON encoder keeps a `float` such as `27.0` as it is,
-  and writes the integer 2^53 without the `.0` that the model adds.
+- `JSONDecoder` reads a JSON number such as `27.0`, `-0.0`, or `1e+16`
+  as a whole number,
+  so a state decoded from JSON text has `.int` for it,
+  and the model writes it as an integer, such as `27`, `0`, or `10000000000000000`.
+  Python reads such a number as a `float` and writes it as it is.
+  A `.double` value that you create, such as `.double(27)`,
+  is written as Python writes a `float`, `27.0`.
 
 A top-level JSON null is d1's empty state:
 the prompt has the question only, with no state and no `QUESTION:` line.
@@ -822,7 +824,8 @@ The Nemotron support has these limits:
 - The checkpoint's third layout, `state_sees_all_questions`, isn't supported.
   A checkpoint whose `decision.json` selects it needs an explicit `layout:`.
 - A JSON state is written with sorted keys,
-  and whole numbers below 2^53 as integers, as with d1.
+  and a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+  is written as an integer, as with d1.
 - `systemPrompt`, `closedThinkFallback`, `rotationDebiasing`, `prefixCaching`,
   and `maximumBatchSize` don't apply.
   Each question runs in its own forward pass.
@@ -1063,6 +1066,8 @@ The session checks each batch against `capabilities` before it sends a request.
 The response's `metadata` keeps the top-level fields that the model doesn't read,
 and the `usage` fields other than `input_tokens`, `output_tokens`, and `cached_tokens`
 in an object under the key `usage`.
+An integer in the range of `Int` is kept exactly,
+and a larger integer becomes the nearest `Double`.
 A field is left out if its value can't decode as a `JSONValue`,
 such as a number outside the range of `Double`,
 or an object or array that contains one.

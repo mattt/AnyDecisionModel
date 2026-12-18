@@ -271,6 +271,7 @@ enum ResponseMetadata {
     /// Only those fields are decoded,
     /// so a value that the backend reads, such as an answer,
     /// can't fail the response here.
+    /// An integer outside the range of `Int` becomes the nearest `Double`.
     /// A field whose value ``JSONValue`` can't hold,
     /// such as a number outside the range of `Double`, is left out.
     /// The `usage` key is left out if every usage field is read.

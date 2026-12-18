@@ -493,6 +493,8 @@ extension DecisionSession {
         /// The remote backends keep each top-level field that they do not read,
         /// and put the usage fields that ``Usage`` does not hold
         /// in an object under the key `usage`.
+        /// An integer in the range of `Int` is kept exactly as ``JSONValue/int(_:)``,
+        /// and a larger integer becomes the nearest ``JSONValue/double(_:)``.
         /// A field is left out if its value can't decode as a ``JSONValue``,
         /// such as a number outside the range of `Double`,
         /// or an object or array that contains one.
