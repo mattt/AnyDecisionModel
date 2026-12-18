@@ -162,7 +162,8 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
     ///   - extraBody: Extra top-level fields to add to each request body.
     ///   - session: The URL session for requests.
     ///   - retryPolicy: The retry behavior for eligible HTTP failures.
-    /// - Throws: ``ConfigurationError`` if `extraBody` sets a reserved field
+    /// - Throws: ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
+    ///   if `extraBody` sets a reserved field
     ///   or `headers` sets a reserved header.
     public init(
         baseURL: URL,
@@ -176,12 +177,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
         session: URLSession = URLSession(configuration: .default),
         retryPolicy: RetryPolicy = .default
     ) throws {
-        if let key = Self.reservedBodyField(in: extraBody) {
-            throw ConfigurationError(kind: .reservedBodyField, key: key)
-        }
-        if let name = Self.reservedHeader(in: headers) {
-            throw ConfigurationError(kind: .reservedHeader, key: name)
-        }
+        try Self.checkReservedKeys(extraBody: extraBody, headers: headers)
         self.init(
             baseURL: baseURL,
             path: path,
@@ -230,6 +226,29 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
         self.extraBody = extraBody
         self.urlSession = session
         self.retryPolicy = retryPolicy
+    }
+
+    /// Throws an error if a body sets a reserved field or headers set a reserved header.
+    ///
+    /// - Parameters:
+    ///   - extraBody: The body fields to check.
+    ///   - headers: The headers to check.
+    ///   - bodyName: The name of the body fields in the message.
+    ///   - headersName: The name of the headers in the message.
+    /// - Throws: ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``,
+    ///   whose message names the first reserved key.
+    static func checkReservedKeys(
+        extraBody: [String: JSONValue],
+        headers: [String: String],
+        bodyName: String = "extraBody",
+        headersName: String = "headers"
+    ) throws(DecisionError) {
+        if let key = reservedBodyField(in: extraBody) {
+            throw .unsupportedOption("\(bodyName) cannot set the reserved field \"\(key)\".")
+        }
+        if let name = reservedHeader(in: headers) {
+            throw .unsupportedOption("\(headersName) cannot set the reserved header \"\(name)\".")
+        }
     }
 
     /// Returns a key in a request body that the model writes, or `nil` if there is none.
@@ -603,16 +622,12 @@ extension SystemOneDecisionModel {
         ///   if ``extraBody`` sets a reserved field
         ///   or ``extraHeaders`` sets a reserved header.
         func apply(to body: inout [String: JSONValue], headers: inout [String: String]) throws {
-            if let key = SystemOneDecisionModel.reservedBodyField(in: extraBody) {
-                throw DecisionError.unsupportedOption(
-                    "CustomOptions.extraBody cannot set the reserved field \"\(key)\"."
-                )
-            }
-            if let name = SystemOneDecisionModel.reservedHeader(in: extraHeaders) {
-                throw DecisionError.unsupportedOption(
-                    "CustomOptions.extraHeaders cannot set the reserved header \"\(name)\"."
-                )
-            }
+            try SystemOneDecisionModel.checkReservedKeys(
+                extraBody: extraBody,
+                headers: extraHeaders,
+                bodyName: "CustomOptions.extraBody",
+                headersName: "CustomOptions.extraHeaders"
+            )
             body.merge(extraBody) { _, new in new }
             // Header names are case-insensitive,
             // so a request header replaces a default header
@@ -625,57 +640,5 @@ extension SystemOneDecisionModel {
                 headers[name] = extraHeaders[name]
             }
         }
-    }
-}
-
-// MARK: - Configuration errors
-
-extension SystemOneDecisionModel {
-    /// An error in the configuration of a System One model.
-    ///
-    /// ``SystemOneDecisionModel/init(baseURL:path:modelID:apiKey:headers:capabilities:imageEncoding:extraBody:session:retryPolicy:)``
-    /// throws this error before it creates the model.
-    /// A request whose ``SystemOneDecisionModel/CustomOptions`` set a reserved key
-    /// throws a ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
-    /// before it is sent.
-    public struct ConfigurationError: Error, Hashable, Sendable, LocalizedError, CustomStringConvertible {
-        /// A kind of configuration error.
-        #if hasAttribute(nonexhaustive)
-            @nonexhaustive
-        #endif
-        public enum Kind: Hashable, Sendable {
-            /// The model's `extraBody` sets a field in ``SystemOneDecisionModel/reservedBodyFields``.
-            case reservedBodyField
-
-            /// The model's `headers` sets a header in ``SystemOneDecisionModel/reservedHeaders``.
-            case reservedHeader
-        }
-
-        /// The kind of error.
-        public let kind: Kind
-
-        /// The body field or header name that is not allowed.
-        public let key: String
-
-        /// Creates a configuration error.
-        ///
-        /// - Parameters:
-        ///   - kind: The kind of error.
-        ///   - key: The body field or header name that is not allowed.
-        public init(kind: Kind, key: String) {
-            self.kind = kind
-            self.key = key
-        }
-
-        public var description: String {
-            switch kind {
-            case .reservedBodyField:
-                return "extraBody cannot set the reserved field \"\(key)\"."
-            case .reservedHeader:
-                return "headers cannot set the reserved header \"\(key)\"."
-            }
-        }
-
-        public var errorDescription: String? { description }
     }
 }

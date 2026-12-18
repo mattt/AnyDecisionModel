@@ -32,7 +32,7 @@ struct DecisionErrorTests {
         ]
     )
     func mapsStatusCode(statusCode: Int, kind: DecisionError.Kind) {
-        let error = DecisionError.requestFailed(
+        let error = DecisionError.responseError(
             statusCode: statusCode,
             detail: #"{"error": "nope"}"#,
             headers: ["X-Request-Id": "abc"]
@@ -51,17 +51,25 @@ struct DecisionErrorTests {
 
     @Test func everyStatusCodeKeepsTheResponse() {
         for statusCode in 100 ..< 600 {
-            let error = DecisionError.requestFailed(statusCode: statusCode, detail: "body", headers: [:])
+            let error = DecisionError.responseError(statusCode: statusCode, detail: "body", headers: [:])
             #expect(error.response?.status.code == statusCode)
             #expect(error.body == Data("body".utf8))
             #expect(error.message == "HTTP error (status \(statusCode)): body")
         }
     }
 
+    @Test func bodyThatIsNotUTF8KeepsTheBytes() {
+        let body = Data([0xFF, 0xFE, 0x00])
+        let error = DecisionError(response: HTTPResponse(status: .badGateway), body: body)
+        #expect(error.kind == .httpError)
+        #expect(error.body == body)
+        #expect(error.message == "HTTP error (status 502): Invalid response")
+    }
+
     // MARK: - Retry-After
 
     @Test func rateLimitReadsRetryAfterSeconds() {
-        let error = DecisionError.requestFailed(statusCode: 429, detail: "", headers: ["Retry-After": "7"])
+        let error = DecisionError.responseError(statusCode: 429, detail: "", headers: ["Retry-After": "7"])
         #expect(error.kind == .rateLimited)
         #expect(error.retryAfter == .seconds(7))
         #expect(error.header("retry-after") == "7")
@@ -73,7 +81,7 @@ struct DecisionErrorTests {
 
     @Test func retryAfterReadsHTTPDate() {
         let now = Date(timeIntervalSince1970: 1_445_412_480)
-        let error = DecisionError.requestFailed(
+        let error = DecisionError.responseError(
             statusCode: 429,
             detail: "",
             headers: ["Retry-After": "Wed, 21 Oct 2015 07:28:05 GMT"]
@@ -92,7 +100,7 @@ struct DecisionErrorTests {
     @Test(arguments: ["soon", "", "nan", "inf", "Wednesday"])
     func invalidRetryAfterIsNil(value: String) {
         #expect(DecisionError.retryAfter(from: value, now: Date()) == nil)
-        let error = DecisionError.requestFailed(statusCode: 429, detail: "", headers: ["Retry-After": value])
+        let error = DecisionError.responseError(statusCode: 429, detail: "", headers: ["Retry-After": value])
         #expect(error.retryAfter == nil)
     }
 
@@ -104,7 +112,7 @@ struct DecisionErrorTests {
     /// A `Retry-After` header on a status other than 429, such as 503, is read,
     /// because the retry policy honors it for every retryable status code.
     @Test func otherStatusCodesReadRetryAfter() {
-        let error = DecisionError.requestFailed(statusCode: 503, detail: "", headers: ["Retry-After": "2"])
+        let error = DecisionError.responseError(statusCode: 503, detail: "", headers: ["Retry-After": "2"])
         #expect(error.kind == .httpError)
         #expect(error.retryAfter == .seconds(2))
     }
@@ -117,7 +125,7 @@ struct DecisionErrorTests {
 
     @Test func isRetryableForTemporaryFailures() {
         for statusCode in 100 ..< 600 {
-            let error = DecisionError.requestFailed(statusCode: statusCode, detail: "", headers: [:])
+            let error = DecisionError.responseError(statusCode: statusCode, detail: "", headers: [:])
             let expected = [408, 429, 503, 504, 529].contains(statusCode)
             #expect(error.isRetryable == expected, "status \(statusCode)")
         }
@@ -126,7 +134,7 @@ struct DecisionErrorTests {
         #expect(!DecisionError(kind: .httpError).isRetryable)
         #expect(!DecisionError.missingCredentials.isRetryable)
         #expect(!DecisionError.invalidResponse("x").isRetryable)
-        #expect(!DecisionError.inputBlocked(reason: "safety", message: nil).isRetryable)
+        #expect(!DecisionError.guardrailViolation(reason: "safety", message: nil).isRetryable)
     }
 
     // MARK: - Kinds
@@ -169,15 +177,21 @@ struct DecisionErrorTests {
             (.unsupportedState("No images."), .unsupportedState, "Unsupported state: No images."),
             (.missingCredentials, .missingCredentials, "No API key is configured."),
             (
-                .requestFailed(statusCode: 500, detail: "boom", headers: [:]), .httpError,
+                .responseError(statusCode: 500, detail: "boom", headers: [:]), .httpError,
                 "HTTP error (status 500): boom"
             ),
             (
-                .inputBlocked(reason: "safety", message: "Blocked."), .guardrailViolation,
+                .guardrailViolation(reason: "safety", message: "Blocked."), .guardrailViolation,
                 "The input was blocked (safety): Blocked."
             ),
-            (.inputBlocked(reason: "safety", message: nil), .guardrailViolation, "The input was blocked (safety)."),
-            (.inputBlocked(reason: "safety", message: ""), .guardrailViolation, "The input was blocked (safety)."),
+            (
+                .guardrailViolation(reason: "safety", message: nil), .guardrailViolation,
+                "The input was blocked (safety)."
+            ),
+            (
+                .guardrailViolation(reason: "safety", message: ""), .guardrailViolation,
+                "The input was blocked (safety)."
+            ),
             (.invalidResponse("Not JSON."), .invalidResponse, "Invalid response: Not JSON."),
             (.modelUnavailable("Missing."), .modelUnavailable, "Model unavailable: Missing."),
         ]
@@ -216,7 +230,7 @@ struct DecisionErrorTests {
         #expect(unsupported.kind == .unsupportedQuestion)
         #expect(unsupported.questionIndex == 4)
 
-        let blocked = DecisionError.inputBlocked(reason: "safety", message: "Blocked.")
+        let blocked = DecisionError.guardrailViolation(reason: "safety", message: "Blocked.")
         #expect(blocked.kind == .guardrailViolation)
         #expect(blocked.reason == "safety")
 
@@ -244,8 +258,8 @@ struct DecisionErrorTests {
 
     // MARK: - Credentials
 
-    @Test func requestFailedRedactsCredentialHeaders() {
-        let error = DecisionError.requestFailed(
+    @Test func responseErrorRedactsCredentialHeaders() {
+        let error = DecisionError.responseError(
             statusCode: 401,
             detail: "Unauthorized",
             headers: [
@@ -331,6 +345,35 @@ struct DecisionErrorTests {
         } catch let error as DecisionError {
             #expect(error.kind == .httpError)
             expectNoSecret(apiKey, in: error)
+        }
+    }
+
+    // MARK: - Status codes outside 0 to 999
+
+    /// `HTTPResponse` stops the process for a status code outside 0 to 999,
+    /// so the model reports such a response as invalid instead.
+    /// On Darwin, `HTTPURLResponse` keeps only the low 10 bits of a status code,
+    /// so 1000 to 1023 are the codes outside the range that reach the model.
+    @Test(arguments: [1000, 1023])
+    func statusCodeOutsideRangeIsInvalidResponse(statusCode: Int) async throws {
+        let host = StubURLProtocol.Host()
+        host.enqueue(json: #"{"error": "odd"}"#, statusCode: statusCode)
+        let model = try SystemOneDecisionModel(
+            baseURL: host.baseURL,
+            modelID: "m",
+            session: StubURLProtocol.makeSession(),
+            retryPolicy: .never
+        )
+        let session = DecisionSession(model: model, state: "state")
+
+        do {
+            _ = try await session.probability(of: "Question?")
+            Issue.record("Expected an error.")
+        } catch let error as DecisionError {
+            #expect(error.kind == .invalidResponse)
+            #expect(error.message == "Invalid response: The status code \(statusCode) is outside 0 to 999.")
+            #expect(error.response == nil)
+            #expect(error.bodyText == #"{"error": "odd"}"#)
         }
     }
 

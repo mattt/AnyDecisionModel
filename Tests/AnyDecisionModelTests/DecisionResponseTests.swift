@@ -405,7 +405,7 @@ struct DecisionResponseTests {
 
     @Test func backendErrorStillThrowsFromTheBatch() async throws {
         let model = ScriptedDecisionModel { _ in
-            throw DecisionError.inputBlocked(reason: "safety", message: nil)
+            throw DecisionError.guardrailViolation(reason: "safety", message: nil)
         }
         let session = DecisionSession(model: model, state: "ticket")
         await #expect {

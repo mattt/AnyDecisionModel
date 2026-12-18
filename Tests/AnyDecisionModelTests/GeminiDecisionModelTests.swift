@@ -336,7 +336,7 @@ struct GeminiDecisionModelTests {
                 + #""usage": {"input_tokens_by_modality": \#(breakdown)}}"#
         )
         let session = DecisionSession(model: makeModel(host), state: "state")
-        await expectDecisionError(DecisionError.inputBlocked(reason: "safety", message: nil)) {
+        await expectDecisionError(DecisionError.guardrailViolation(reason: "safety", message: nil)) {
             _ = try await session.probability(of: "Question?")
         }
     }
@@ -451,7 +451,7 @@ struct GeminiDecisionModelTests {
         )
         let session = DecisionSession(model: makeModel(host), state: "state")
         await expectDecisionError(
-            DecisionError.inputBlocked(reason: "safety", message: "The input was blocked for safety.")
+            DecisionError.guardrailViolation(reason: "safety", message: "The input was blocked for safety.")
         ) {
             _ = try await session.probability(of: "Question?")
         }
@@ -461,7 +461,7 @@ struct GeminiDecisionModelTests {
         let host = StubURLProtocol.Host()
         host.enqueue(json: #"{"prompt_feedback": {"block_reason": "blocklist"}}"#)
         let session = DecisionSession(model: makeModel(host), state: "state")
-        await expectDecisionError(DecisionError.inputBlocked(reason: "blocklist", message: nil)) {
+        await expectDecisionError(DecisionError.guardrailViolation(reason: "blocklist", message: nil)) {
             _ = try await session.probability(of: "Question?")
         }
     }
@@ -477,7 +477,7 @@ struct GeminiDecisionModelTests {
         )
         let session = DecisionSession(model: makeModel(host), state: "state")
         await expectDecisionError(
-            DecisionError.inputBlocked(
+            DecisionError.guardrailViolation(
                 reason: "safety",
                 message: "Request blocked due to safety violations (harmful content)."
             )

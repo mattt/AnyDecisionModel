@@ -274,8 +274,8 @@ struct SystemOneDecisionModelTests {
 
     @Test(arguments: ["model", "state", "questions", "images"])
     func initializerThrowsForReservedBodyField(key: String) {
-        #expect(throws: SystemOneDecisionModel.ConfigurationError(kind: .reservedBodyField, key: key)) {
-            _ = try SystemOneDecisionModel(
+        expectDecisionError(.unsupportedOption(#"extraBody cannot set the reserved field "\#(key)"."#)) {
+            try SystemOneDecisionModel(
                 baseURL: URL(string: "https://example.invalid")!,
                 modelID: "m",
                 extraBody: [key: "x", "seed": 1]
@@ -285,20 +285,13 @@ struct SystemOneDecisionModelTests {
 
     @Test(arguments: ["Authorization", "authorization", "Content-Type", "CONTENT-TYPE"])
     func initializerThrowsForReservedHeader(name: String) {
-        #expect(throws: SystemOneDecisionModel.ConfigurationError(kind: .reservedHeader, key: name)) {
-            _ = try SystemOneDecisionModel(
+        expectDecisionError(.unsupportedOption(#"headers cannot set the reserved header "\#(name)"."#)) {
+            try SystemOneDecisionModel(
                 baseURL: URL(string: "https://example.invalid")!,
                 modelID: "m",
                 headers: [name: "x", "traceparent": "y"]
             )
         }
-    }
-
-    @Test func configurationErrorNamesKey() {
-        let body = SystemOneDecisionModel.ConfigurationError(kind: .reservedBodyField, key: "model")
-        let header = SystemOneDecisionModel.ConfigurationError(kind: .reservedHeader, key: "authorization")
-        #expect(body.description == #"extraBody cannot set the reserved field "model"."#)
-        #expect(header.localizedDescription == #"headers cannot set the reserved header "authorization"."#)
     }
 
     @Test func initializerAcceptsUnreservedKeys() throws {
@@ -1305,8 +1298,8 @@ struct SystemOneDecisionModelImageTests {
 
     @Test func extraBodyCannotSetImages() async throws {
         let host = StubURLProtocol.Host()
-        #expect(throws: SystemOneDecisionModel.ConfigurationError(kind: .reservedBodyField, key: "images")) {
-            _ = try makeImageModel(host, imageEncoding: .dataURL, extraBody: ["images": ["data:,"]])
+        expectDecisionError(.unsupportedOption(#"extraBody cannot set the reserved field "images"."#)) {
+            try makeImageModel(host, imageEncoding: .dataURL, extraBody: ["images": ["data:,"]])
         }
 
         host.enqueue(json: okResponse)

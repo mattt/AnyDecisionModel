@@ -157,7 +157,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             )
             let response = try await model.send(request)
             if let feedback = response.promptFeedback, let reason = feedback.blockReason {
-                throw DecisionError.inputBlocked(reason: reason, message: feedback.blockReasonMessage)
+                throw DecisionError.guardrailViolation(reason: reason, message: feedback.blockReasonMessage)
             }
             return DecisionSession.Response(
                 modelID: response.model ?? model.modelID,
@@ -392,7 +392,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     ///
     /// Gemini reports a blocked input as HTTP 400
     /// with a string error code, such as `safety`.
-    /// That error becomes ``DecisionError/inputBlocked(reason:message:)``,
+    /// That error becomes ``DecisionError/guardrailViolation(reason:message:)``,
     /// with the kind ``DecisionError/Kind/guardrailViolation``
     /// and the response and body.
     /// Any other error is returned unchanged.
@@ -402,7 +402,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             let reason = body.error?.code,
             blockReasons.contains(reason)
         {
-            let blocked = DecisionError.inputBlocked(reason: reason, message: body.error?.message)
+            let blocked = DecisionError.guardrailViolation(reason: reason, message: body.error?.message)
             return DecisionError(
                 kind: blocked.kind,
                 message: blocked.message,

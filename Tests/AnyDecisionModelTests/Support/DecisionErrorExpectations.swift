@@ -1,3 +1,4 @@
+import Foundation
 import HTTPTypes
 import Testing
 
@@ -49,5 +50,28 @@ extension DecisionError {
     /// Returns the value of a response header.
     func header(_ name: String) -> String? {
         HTTPField.Name(name).flatMap { response?.headerFields[$0] }
+    }
+}
+
+extension DecisionError {
+    /// Returns the error for an HTTP response with a status code, body text, and headers.
+    ///
+    /// - Parameters:
+    ///   - statusCode: The HTTP status code, from 0 to 999.
+    ///   - detail: The response body as text.
+    ///   - headers: The response headers.
+    static func responseError(
+        statusCode: Int,
+        detail: String = "",
+        headers: [String: String] = [:]
+    ) -> DecisionError {
+        var fields = HTTPFields()
+        for name in headers.keys.sorted() {
+            fields.append(HTTPField(name: HTTPField.Name(name)!, value: headers[name]!))
+        }
+        return DecisionError(
+            response: HTTPResponse(status: .init(code: statusCode), headerFields: fields),
+            body: Data(detail.utf8)
+        )
     }
 }
