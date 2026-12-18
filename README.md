@@ -1398,6 +1398,10 @@ Code that matches the cases needs these changes:
   with `binary.probability`.
 - `case .choice(let name, let probabilities, let confidence)` becomes `case .choice(let choice)`,
   with `choice.value`, `choice.probability(of:)`, and `choice.confidence`.
+  `probabilities["name"]` returned `nil` for a name that isn't an option,
+  but `choice.probability(of:)` returns 0.
+  To tell a missing option from one with a probability of 0,
+  look the option up in `choice.distribution`.
 - `case .score(let value, let probabilities, let legend, let confidence)`
   becomes `case .score(let score)`.
   The `legend` is removed; `score.levels` holds the question's levels.
@@ -1420,6 +1424,7 @@ Code that matches the cases needs these changes:
 - Version 0.11 ignored a remote binary answer's `confidence`.
   Now a confidence outside -0.01 through 1.01, or one that isn't a number,
   fails the answer's decision, as an out-of-range choice or score confidence does.
+  A missing or `null` confidence still succeeds, with a `confidence` of `nil`.
 
 ### Responses
 
@@ -1431,8 +1436,20 @@ in place of an array of answers and a parallel array of diagnostics:
   and the second throws the first error in the batch.
 - `response.diagnostics[i]` becomes `response.decisions[i].diagnostics`,
   which is optional, as are its four fields.
+  A backend that leaves out `duration` now gets `nil`, not `.zero`,
+  so its diagnostics aren't equal to diagnostics with a `duration` of `.zero`.
 - A batch with a refusal or a malformed answer no longer throws from `decide(_:)`.
   Check each decision, or call `answers()` to throw as before.
+- A System One `refusal` answer has the kind `refusal`,
+  where version 0.11 failed the whole response with the kind `decodingError`.
+  A `catch` for `decodingError` no longer catches it,
+  in a batch or in a call that asks one question.
+  Catch the kind `refusal` too.
+- A System One response's `usage.cached_tokens` is now read as `cachedInputTokenCount`.
+  Version 0.11 ignored the field,
+  but now a value that isn't an integer, such as `"96"`, fails the whole request
+  with the kind `decodingError`.
+  A server must send an integer or leave the field out.
 - `response.usage.inputTokenCount` and `outputTokenCount` are `Int?`,
   and `Usage()` has `nil` counts, not 0.
   Unwrap them, as in `response.usage.inputTokenCount ?? 0`, where 0 is the right default.
@@ -1458,37 +1475,63 @@ Calls compile unchanged, but these uses change:
   Use the full name, such as `session.score(_:levels:options:)`, or a closure.
   The same applies to the initializers of `DecisionSession.Usage`, `DecisionCapabilities`,
   `SystemOneDecisionModel`, and `MLXDecisionModel`.
-- A protocol requirement that a `DecisionSession` method met
-  with fewer parameters no longer has a witness,
-  because a default argument doesn't create a shorter method.
+- A protocol requirement that a `DecisionSession` method met no longer has a witness
+  if it leaves out `options:` or takes it as `DecisionOptions`.
+  Each method has one declaration, whose `options:` parameter is `DecisionOptions?` with a default value,
+  and a default argument doesn't create a shorter method.
   For example, `extension DecisionSession: Scoring {}` fails
-  for a requirement `func score(_ text: String, levels: [String]) async throws -> Score`.
-  Add `options: DecisionOptions?` to the requirement,
+  for a requirement `func score(_ text: String, levels: [String]) async throws -> Score`,
+  and also for `func score(_ text: String, levels: [String], options: DecisionOptions) async throws -> Score`.
+  The same applies to `decide`, `probability`, and `choice`.
+  Change the requirement's parameter to `options: DecisionOptions?`,
   or implement the requirement with a method that calls the session.
-- `session.score(_:levels:)` takes `ScoreLevel` levels as `some Collection<ScoreLevel>`,
-  not `[ScoreLevel]`, as `Question.score(instructions:levels:id:)` already did.
-  An implicit member expression, such as `levels: .init(slice)`, now resolves to `[String]`
-  and doesn't compile.
-  Name the type, as in `levels: Array(slice)`.
+- `GeminiDecisionModel.init` and `SystemOneDecisionModel.ollama(…)` have a new `retryPolicy:` parameter,
+  so the references `GeminiDecisionModel.init(baseURL:apiKey:modelID:session:)`
+  and `SystemOneDecisionModel.ollama(modelID:baseURL:apiKey:keepAlive:session:)` don't compile.
+  Add `retryPolicy:` to the name or use a closure.
+- `GeminiDecisionModel` now has its own `CustomOptions` type, in place of `Never`.
+  A generic function constrained to `M.CustomOptions == Never` no longer accepts it.
+  Remove the constraint if the function doesn't read options.
 
 ### Enumerations
 
 - Later versions can add cases to `Question`, `Answer`,
   `DecisionState`, `DecisionState.Segment`,
   `DecisionState.Attachment.Kind`, `DecisionState.Attachment.Source`,
+  `DecisionState.Attachment.ImageEncodingError`,
   `GeminiDecisionModel.MediaResolution`, and `RetryPolicy.Strategy`.
   With Swift 6.4 or later, a `switch` over one of them in your package
-  needs an `@unknown default` case.
+  that has no fallback case is an error in the Swift 6 language mode
+  and a warning in the Swift 5 language mode.
+  Add an `@unknown default` case rather than `default`,
+  so that the compiler still warns about a known case that the `switch` leaves out.
   A backend can throw `DecisionError.unsupportedQuestion` or `DecisionError.unsupportedState(_:)` there.
+- `MLXDecisionModel.PromptFormat` has a new case, `.nemotronDecision(layout:)`.
+  A `switch` that lists the three 0.11 cases and `@unknown default` now warns about it;
+  add a case for it.
 - `JSONValue` has the same cases as `JSONValue` in AnyLanguageModel:
   `case number(Double)` becomes `case int(Int)` and `case double(Double)`.
-  A JSON number without a fractional part decodes as `.int` if it is in the range of `Int`,
-  and any other number decodes as `.double`.
+  Decoding tries `Int` first, then `Double`,
+  and fails for a number that neither type can hold, such as `1e400`.
+  `JSONDecoder` reads a whole number such as `27.0` as an `Int`,
+  so it decodes as `.int`.
   An integer literal creates `.int` and a floating-point literal creates `.double`,
   and `.int(27)` isn't equal to `.double(27)`.
   Replace a pattern such as `case .number(let x)` with a case for each.
   The two packages still declare separate types,
   so a file that imports both must qualify the name, such as `AnyDecisionModel.JSONValue`.
+- Some code that compiles unchanged now gives different results because of the `JSONValue` cases:
+  - A floating-point literal with a whole value, such as `let state: JSONValue = 27.0`,
+    is now `.double(27)`, which the d1 and Clef prompts write as `27.0`, as Python does.
+    Version 0.11 wrote `27`.
+    Use `.int(27)` or the literal `27` to keep the earlier text.
+  - The Ollama factory stores `keepAlive:` as `.double` in `extraBody["keep_alive"]`,
+    so `model.extraBody["keep_alive"] == -1` is `false` for `keepAlive: -1`.
+    Compare with `.double(-1)` or `-1.0`,
+    or keep the `keepAlive` value that you passed.
+  - An integer literal larger than 2^53, such as `9007199254740993`,
+    is now sent exactly in a state or `extraBody`.
+    Version 0.11 rounded it to the nearest `Double`.
 
 ### Errors
 
@@ -1512,15 +1555,25 @@ and removes the error type that duplicated a kind:
 - Version 1.0 removes `JevDecisionModel` and `OllamaDecisionModel`.
   Call `SystemOneDecisionModel.jev(…)` or `SystemOneDecisionModel.ollama(…)`
   with the same arguments.
-  Without request options, they send the same requests.
+  Without request options, a factory sends the same request as the type that it replaces would send in 1.0.
+  The requests still differ from those of 0.11
+  in the order of questions and options, as the next item describes,
+  and in the precision of large integers, as [Enumerations](#enumerations) describes.
   The 0.11 types ignored `options[custom: SystemOneDecisionModel.self]`,
   but the factories apply its `extraBody` and `extraHeaders` to each request.
   If your session or request options set them,
   the request changes: for example, `extraBody["keep_alive"]` replaces the `keepAlive:` value,
   and a reserved key, such as `Authorization`, throws before the request is sent.
-  To read an API key yourself,
-  read `TYPESAFE_AI_API_KEY` (or `TYPESAFE_API_KEY`) for Jev
-  and `OLLAMA_API_KEY` for Ollama.
+  The members of the removed types have these replacements:
+  - `JevDecisionModel.RetryPolicy` becomes the top-level `RetryPolicy`.
+  - `JevDecisionModel.defaultBaseURL` and `OllamaDecisionModel.defaultBaseURL` have no public replacement.
+    Read `baseURL` on a model from the factory with the default URL,
+    as in `SystemOneDecisionModel.jev().baseURL`.
+  - `OllamaDecisionModel.keepAlive` has no replacement.
+    Keep the value that you pass to `keepAlive:` if you need it later.
+  - `environmentAPIKey()` has no replacement.
+    Read `TYPESAFE_AI_API_KEY` (or `TYPESAFE_API_KEY`) for Jev
+    and `OLLAMA_API_KEY` for Ollama.
 - System One and Gemini requests send the questions in batch order
   and each choice question's options in the question's order.
   Version 0.11 sorted the keys of a System One request,
