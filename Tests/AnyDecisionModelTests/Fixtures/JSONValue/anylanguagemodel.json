@@ -1,0 +1,152 @@
+{
+  "cases" : [
+    {
+      "cases" : "null",
+      "json" : "null"
+    },
+    {
+      "cases" : "bool(true)",
+      "json" : "true"
+    },
+    {
+      "cases" : "bool(false)",
+      "json" : "false"
+    },
+    {
+      "cases" : "int(0)",
+      "json" : "0"
+    },
+    {
+      "cases" : "int(-7)",
+      "json" : "-7"
+    },
+    {
+      "cases" : "int(27)",
+      "json" : "27"
+    },
+    {
+      "cases" : "int(27)",
+      "json" : "27.0"
+    },
+    {
+      "cases" : "int(0)",
+      "json" : "-0.0"
+    },
+    {
+      "cases" : "int(0)",
+      "json" : "-0"
+    },
+    {
+      "cases" : "int(1000)",
+      "json" : "1e3"
+    },
+    {
+      "cases" : "int(1000)",
+      "json" : "1E3"
+    },
+    {
+      "cases" : "int(25)",
+      "json" : "2.5e1"
+    },
+    {
+      "cases" : "int(10000000000000000)",
+      "json" : "1e+16"
+    },
+    {
+      "cases" : "double(1e+21)",
+      "json" : "1e21"
+    },
+    {
+      "cases" : "double(0.5)",
+      "json" : "0.5"
+    },
+    {
+      "cases" : "double(-2.5)",
+      "json" : "-2.5"
+    },
+    {
+      "cases" : "double(0.1)",
+      "json" : "0.1"
+    },
+    {
+      "cases" : "double(1e-05)",
+      "json" : "1e-05"
+    },
+    {
+      "cases" : "double(5e-324)",
+      "json" : "5e-324"
+    },
+    {
+      "cases" : "double(1.7976931348623157e+308)",
+      "json" : "1.7976931348623157e308"
+    },
+    {
+      "cases" : "int(9007199254740992)",
+      "json" : "9007199254740992"
+    },
+    {
+      "cases" : "int(9007199254740993)",
+      "json" : "9007199254740993"
+    },
+    {
+      "cases" : "int(-9007199254740993)",
+      "json" : "-9007199254740993"
+    },
+    {
+      "cases" : "int(9223372036854775807)",
+      "json" : "9223372036854775807"
+    },
+    {
+      "cases" : "int(-9223372036854775808)",
+      "json" : "-9223372036854775808"
+    },
+    {
+      "cases" : "double(9.223372036854776e+18)",
+      "json" : "9223372036854775808"
+    },
+    {
+      "cases" : "double(-9.223372036854776e+18)",
+      "json" : "-9223372036854775809"
+    },
+    {
+      "cases" : "double(1.8446744073709552e+19)",
+      "json" : "18446744073709551616"
+    },
+    {
+      "json" : "1e400"
+    },
+    {
+      "cases" : "string(\"\")",
+      "json" : "\"\""
+    },
+    {
+      "cases" : "string(\"text\")",
+      "json" : "\"text\""
+    },
+    {
+      "cases" : "string(\"27\")",
+      "json" : "\"27\""
+    },
+    {
+      "cases" : "string(\"é😀\\n\")",
+      "json" : "\"é😀\\n\""
+    },
+    {
+      "cases" : "array([])",
+      "json" : "[]"
+    },
+    {
+      "cases" : "object([])",
+      "json" : "{}"
+    },
+    {
+      "cases" : "array([int(1), double(2.5), string(\"x\"), null, bool(true)])",
+      "json" : "[1, 2.5, \"x\", null, true]"
+    },
+    {
+      "cases" : "object([\"a\": array([int(27), object([\"c\": int(9007199254740993)])]), \"b\": int(1), \"é\": double(0.25)])",
+      "json" : "{\"b\": 1, \"a\": [27.0, {\"c\": 9007199254740993}], \"é\": 0.25}"
+    }
+  ],
+  "revision" : "1.5.1-3-g0419ed3"
+}
