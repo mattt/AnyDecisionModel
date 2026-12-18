@@ -236,52 +236,8 @@ import Foundation
         ///     The ``PromptFormat/d1LFM2`` format ignores it.
         ///   - maximumBatchSize: The largest number of prompts evaluated together in one forward pass.
         ///     Defaults to ``defaultMaximumBatchSize``.
-        public init(
-            modelID: String,
-            hub: HubClient? = nil,
-            directory: URL? = nil,
-            calibration: Calibration? = nil,
-            rotationDebiasing: Bool = false,
-            prefixCaching: Bool = false,
-            closedThinkFallback: Bool = false,
-            systemPrompt: String = MLXDecisionModel.defaultSystemPrompt,
-            maximumBatchSize: Int = MLXDecisionModel.defaultMaximumBatchSize
-        ) {
-            self.init(
-                modelID: modelID,
-                hub: hub,
-                directory: directory,
-                calibration: calibration,
-                rotationDebiasing: rotationDebiasing,
-                prefixCaching: prefixCaching,
-                closedThinkFallback: closedThinkFallback,
-                systemPrompt: systemPrompt,
-                maximumBatchSize: maximumBatchSize,
-                promptFormat: .automatic
-            )
-        }
-
-        /// Creates an MLX decision model with a prompt format.
-        ///
-        /// - Parameters:
-        ///   - modelID: The Hugging Face model identifier.
-        ///   - hub: A Hugging Face Hub client for downloads. Pass `nil` for the default client.
-        ///   - directory: A local directory with the model files.
-        ///     If you pass a directory, the model loads from it instead of downloading.
-        ///   - calibration: A calibration for answer probabilities. Pass `nil` for raw probabilities.
-        ///   - rotationDebiasing: Whether to average choice results over rotations of the option order.
-        ///   - prefixCaching: Whether sessions reuse a cache for the shared prompt prefix.
-        ///   - closedThinkFallback: Whether to append a closed thinking block
-        ///     if the template omits it and the tokenizer has thinking markers.
-        ///     Defaults to `false`.
-        ///     The ``PromptFormat/d1LFM2`` format ignores it.
-        ///   - systemPrompt: The system prompt.
-        ///     The ``PromptFormat/d1LFM2`` format ignores it.
-        ///   - maximumBatchSize: The largest number of prompts evaluated together in one forward pass.
-        ///     Defaults to ``defaultMaximumBatchSize``.
         ///   - promptFormat: How the model writes prompts and reads answers.
         ///     Defaults to ``PromptFormat/automatic``.
-        @_disfavoredOverload
         public init(
             modelID: String,
             hub: HubClient? = nil,

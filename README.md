@@ -414,11 +414,30 @@ Code that matches the cases of `Question` or `Answer` needs these changes:
 - A bare reference to a case name, such as `let make = Question.binary`,
   now selects the case constructor, of type `(BinaryQuestion) -> Question`,
   so a later call such as `make("Urgent?", nil)` doesn't compile.
-  Keep the version 0.11 function by its full name,
-  as in `let make = Question.binary(instructions:criteria:)`,
-  or by an explicit function type,
-  as in `let make: (String, BinaryCriteria?) -> Question = Question.binary`.
+  Use a closure, as in `let make = { Question.binary(instructions: $0, criteria: $1) }`,
+  or the full name, `Question.binary(instructions:criteria:id:)`,
+  which takes the question's identifier as a third argument.
   The same applies to `Question.choice` and `Question.score`.
+- A reference to a method or initializer as a function value
+  includes every parameter of the declaration,
+  including parameters with default values.
+  `Question.binary(instructions:criteria:)`, `DecisionSession.init(model:state:)`,
+  and `session.score(_:levels:)` no longer compile.
+  Use the full name, such as `session.score(_:levels:options:)`, or a closure.
+  The same applies to the initializers of `DecisionSession.Usage`, `DecisionCapabilities`,
+  `SystemOneDecisionModel`, and `MLXDecisionModel`.
+- A protocol requirement that a `DecisionSession` method met
+  with fewer parameters no longer has a witness,
+  because a default argument doesn't create a shorter method.
+  For example, `extension DecisionSession: Scoring {}` fails
+  for a requirement `func score(_ text: String, levels: [String]) async throws -> Score`.
+  Add `options: DecisionOptions?` to the requirement,
+  or implement the requirement with a method that calls the session.
+- `session.score(_:levels:)` takes `ScoreLevel` levels as `some Collection<ScoreLevel>`,
+  not `[ScoreLevel]`, as `Question.score(instructions:levels:id:)` already did.
+  An implicit member expression, such as `levels: .init(slice)`, now resolves to `[String]`
+  and doesn't compile.
+  Name the type, as in `levels: Array(slice)`.
 - A backend that built answers with the old case constructors,
   such as `.binary(probability: p)` or `.choice(name:probabilities:confidence:)`,
   builds them with the [public initializers](#custom-backends) instead,
@@ -1432,10 +1451,10 @@ with `decide(_ request: DecisionRequest)`,
 and read `request.questions` and `request.state`.
 The package has no adapter between the two requirements,
 so an executor with the old method no longer conforms.
-Callers need no change:
-each `DecisionSession` method and the initializer keep their 0.9 signatures,
-which use the session's options,
-so calls and references to them as function values compile unchanged.
+Most calls to `DecisionSession` compile unchanged.
+References to its methods as function values, protocol conformances that its methods meet,
+and `ScoreLevel` levels given as an implicit member expression change
+as [Migrating from version 0.11](#migrating-from-version-011) describes.
 
 ## Calibration and confidence
 
@@ -1517,6 +1536,32 @@ to test a model from a local directory.
 The Nemotron tests need `MLX_NEMOTRON_MODEL_DIRECTORY`,
 set to an 8-bit conversion made as in
 [NVIDIA Nemotron 3.5 Decision on MLX](#nvidia-nemotron-35-decision-on-mlx).
+
+### API compatibility
+
+The package follows [Semantic Versioning](https://semver.org) for its source API.
+In version 1.x, a new parameter with a default value is not a breaking change.
+Add it to the existing declaration, after the parameters it relates to,
+and do not add an overload to keep the old parameter list.
+A call that leaves the parameter out compiles unchanged.
+A reference to the declaration as a function value,
+such as `DecisionSession.init(model:state:options:)`,
+names every parameter, so it can stop compiling.
+A client protocol whose requirement the declaration meets
+can also stop compiling,
+because a default argument doesn't create a declaration without the parameter.
+The package does not keep such references and conformances working across minor versions.
+
+Use an overload only for a parameter of a different type,
+such as `[String]` and `ScoreLevel` levels,
+and check that literals and references still select one overload.
+The `ScoreLevel` levels are generic, as `some Collection<ScoreLevel>`,
+so that the compiler prefers the `[String]` overload when both match.
+A generic parameter has no single type for an implicit member expression,
+such as `.init(slice)`, so a caller names the type, as in `Array(slice)`.
+Do not use `@_disfavoredOverload`.
+Removing or renaming a parameter, changing its type,
+or changing what its default value does is a breaking change and waits for version 2.0.
 
 ## Related projects
 

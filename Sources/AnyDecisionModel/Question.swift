@@ -7,7 +7,7 @@ import Foundation
 /// the answer to one question never becomes input to another.
 ///
 /// Create a question with a static method,
-/// such as ``binary(instructions:criteria:)``,
+/// such as ``binary(instructions:criteria:id:)``,
 /// or with a payload structure,
 /// such as `.binary(BinaryQuestion(instructions: "Is this urgent?"))`.
 ///
@@ -45,18 +45,8 @@ public enum Question: Hashable, Sendable {
     /// - Parameters:
     ///   - instructions: The question.
     ///   - criteria: Optional descriptions of true and false answers.
-    public static func binary(instructions: String, criteria: BinaryCriteria? = nil) -> Question {
-        .binary(BinaryQuestion(instructions: instructions, criteria: criteria))
-    }
-
-    /// Creates a yes-or-no question with an identifier.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - criteria: Optional descriptions of true and false answers.
     ///   - id: An identifier for the question, unique in its batch, or `nil`.
-    @_disfavoredOverload
-    public static func binary(instructions: String, criteria: BinaryCriteria? = nil, id: String?) -> Question {
+    public static func binary(instructions: String, criteria: BinaryCriteria? = nil, id: String? = nil) -> Question {
         .binary(BinaryQuestion(instructions: instructions, criteria: criteria, id: id))
     }
 
@@ -65,18 +55,8 @@ public enum Question: Hashable, Sendable {
     /// - Parameters:
     ///   - instructions: The question.
     ///   - options: The options, in display order.
-    public static func choice(instructions: String, options: [ChoiceOption]) -> Question {
-        .choice(ChoiceQuestion(instructions: instructions, options: options))
-    }
-
-    /// Creates a question that selects one option from a set, with an identifier.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - options: The options, in display order.
     ///   - id: An identifier for the question, unique in its batch, or `nil`.
-    @_disfavoredOverload
-    public static func choice(instructions: String, options: [ChoiceOption], id: String?) -> Question {
+    public static func choice(instructions: String, options: [ChoiceOption], id: String? = nil) -> Question {
         .choice(ChoiceQuestion(instructions: instructions, options: options, id: id))
     }
 
@@ -85,18 +65,8 @@ public enum Question: Hashable, Sendable {
     /// - Parameters:
     ///   - instructions: The question.
     ///   - levels: The level labels, from lowest to highest.
-    public static func score(instructions: String, levels: [String]) -> Question {
-        .score(ScoreQuestion(instructions: instructions, levels: levels.map { ScoreLevel($0) }))
-    }
-
-    /// Creates a question that places the state on an ordinal scale, with an identifier.
-    ///
-    /// - Parameters:
-    ///   - instructions: The question.
-    ///   - levels: The level labels, from lowest to highest.
     ///   - id: An identifier for the question, unique in its batch, or `nil`.
-    @_disfavoredOverload
-    public static func score(instructions: String, levels: [String], id: String?) -> Question {
+    public static func score(instructions: String, levels: [String], id: String? = nil) -> Question {
         .score(ScoreQuestion(instructions: instructions, levels: levels.map { ScoreLevel($0) }, id: id))
     }
 
@@ -109,9 +79,10 @@ public enum Question: Hashable, Sendable {
     ///   - id: An identifier for the question, unique in its batch, or `nil`.
     //
     // The levels are generic, not `[ScoreLevel]`,
-    // so that an empty array literal and a reference without a type annotation
-    // select the `[String]` overload, as in version 0.11.
-    @_disfavoredOverload
+    // so that an array of string literals, an empty array literal,
+    // and a reference without a type annotation
+    // select the `[String]` overload,
+    // which the compiler prefers because it is not generic.
     public static func score(
         instructions: String,
         levels: some Collection<ScoreLevel>,
@@ -421,7 +392,7 @@ public struct ScoreLevel: Hashable, Sendable, ExpressibleByStringLiteral {
 /// A type whose values are the options of a choice question.
 ///
 /// Conform an enumeration to this protocol
-/// to ask for a typed choice with ``DecisionSession/choice(_:from:)``.
+/// to ask for a typed choice with ``DecisionSession/choice(_:from:options:)``.
 /// String-backed enumerations use their raw values as option names.
 /// The enumeration needs at least two cases,
 /// because a choice needs at least two options.

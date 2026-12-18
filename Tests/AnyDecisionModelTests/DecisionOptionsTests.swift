@@ -160,12 +160,32 @@ struct DecisionOptionsTests {
         _ = try await session.decide([.binary(instructions: "A?")], options: options)
         _ = try await session.decide(.binary(instructions: "B?"), options: options)
         _ = try await session.probability(of: "C?", options: options)
-        _ = try await session.choice("D?", from: Department.self, options: options)
+        let team: Choice<Department> = try await session.choice("D?", options: options)
         _ = try await session.choice("E?", from: [ChoiceOption("x"), ChoiceOption("y")], options: options)
         _ = try await session.score("F?", levels: ["low", "high"], options: options)
+        _ = try await session.binary("G?", options: options)
+        _ = try await session.choice(
+            "H?",
+            from: [(value: true, option: ChoiceOption("x")), (value: false, option: ChoiceOption("y"))],
+            options: options
+        )
+        _ = try await session.score("I?", levels: [ScoreLevel("low"), ScoreLevel("high")], options: options)
 
         let cacheKeys = model.received.withLock { $0.map(\.options.cacheKey) }
-        #expect(cacheKeys == Array(repeating: "call", count: 6))
+        #expect(cacheKeys == Array(repeating: "call", count: 9))
+        #expect(team.value == .billing)
+    }
+
+    /// Passing `nil` for a call's options is the same as leaving them out.
+    @Test func nilCallOptionsUseSessionOptions() async throws {
+        let model = ThresholdDecisionModel()
+        let session = DecisionSession(model: model, state: "ticket", options: DecisionOptions(cacheKey: "session"))
+
+        _ = try await session.decide([.binary(instructions: "A?")], options: nil)
+        _ = try await session.probability(of: "B?", options: nil)
+
+        let cacheKeys = model.received.withLock { $0.map(\.options.cacheKey) }
+        #expect(cacheKeys == ["session", "session"])
     }
 
     @Test func everySessionMethodUsesSessionOptionsByDefault() async throws {
@@ -175,12 +195,19 @@ struct DecisionOptionsTests {
         _ = try await session.decide([.binary(instructions: "A?")])
         _ = try await session.decide(.binary(instructions: "B?"))
         _ = try await session.probability(of: "C?")
-        _ = try await session.choice("D?", from: Department.self)
+        let team: Choice<Department> = try await session.choice("D?")
         _ = try await session.choice("E?", from: [ChoiceOption("x"), ChoiceOption("y")])
         _ = try await session.score("F?", levels: ["low", "high"])
+        _ = try await session.binary("G?")
+        _ = try await session.choice(
+            "H?",
+            from: [(value: true, option: ChoiceOption("x")), (value: false, option: ChoiceOption("y"))]
+        )
+        _ = try await session.score("I?", levels: [ScoreLevel("low"), ScoreLevel("high")])
 
         let cacheKeys = model.received.withLock { $0.map(\.options.cacheKey) }
-        #expect(cacheKeys == Array(repeating: "session", count: 6))
+        #expect(cacheKeys == Array(repeating: "session", count: 9))
+        #expect(team.value == .billing)
     }
 
     @Test func externalExecutorAnswersThroughSession() async throws {
