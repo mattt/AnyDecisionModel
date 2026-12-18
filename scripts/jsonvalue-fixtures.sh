@@ -9,6 +9,7 @@
 #     scripts/jsonvalue-fixtures.sh [path to an AnyLanguageModel checkout]
 #
 # The default path is ~/Code/AnyLanguageModel.
+# The checkout can have any directory name.
 # The script builds a temporary package that depends on that checkout,
 # so it needs network access to resolve AnyLanguageModel's dependencies.
 set -euo pipefail
@@ -37,7 +38,7 @@ import PackageDescription
 let package = Package(
     name: "Fixtures",
     platforms: [.macOS(.v26)],
-    dependencies: [.package(path: "$anylanguagemodel")],
+    dependencies: [.package(name: "AnyLanguageModel", path: "$anylanguagemodel")],
     targets: [
         .executableTarget(
             name: "Fixtures",
