@@ -124,7 +124,7 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
             maximumQuestions: Self.maximumQuestions,
             maximumChoiceOptions: Self.maximumCriteria,
             maximumScoreLevels: Self.maximumCriteria,
-            supportedAttachmentKinds: Set(DecisionState.Attachment.Kind.allCases),
+            supportedAttachmentKinds: [.image, .audio, .video, .document],
             probabilitySource: .unspecified
         )
     }
@@ -434,6 +434,9 @@ extension GeminiDecisionModel {
     /// Google documents `medium` as the default for PDF documents.
     /// Google's guide shows `ultra_high` only for images,
     /// and Gemini rejects it for a PDF document with HTTP 400.
+    #if hasAttribute(nonexhaustive)
+        @nonexhaustive
+    #endif
     public enum MediaResolution: String, Hashable, Sendable, CaseIterable {
         /// A low resolution, which uses the fewest tokens.
         case low

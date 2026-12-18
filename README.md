@@ -317,9 +317,14 @@ and the other built-in backends send it to the model as "label: description".
 Each case of `Question` and `Answer` holds a structure,
 such as `BinaryQuestion` or `Binary`,
 and later versions can add cases.
-When your package builds with Swift 6.4 or later,
-a `switch` over either enum in your package needs an `@unknown default` case.
-With Swift 6.2, the compiler doesn't require it,
+With Swift 6.4 or later,
+the compiler reports a `switch` over either enum in your package
+that has no fallback case:
+as an error in the Swift 6 language mode,
+and as a warning in the Swift 5 language mode.
+Add an `@unknown default` case rather than `default`,
+so that the compiler still warns about a known case that the `switch` leaves out.
+An earlier compiler doesn't report it,
 but a later case would then break the build of your package:
 
 ```swift
@@ -1469,6 +1474,11 @@ and sets each decision's `id` and each error's `questionIndex`,
 so the executor can list the outcomes in any order and leave the levels out.
 Add an `@unknown default` case to a `switch` over `request.questions`,
 and throw `DecisionError.unsupportedQuestion` there.
+Later versions can also add cases to `DecisionState`, `DecisionState.Segment`,
+`DecisionState.Attachment.Kind`, and `DecisionState.Attachment.Source`.
+Add an `@unknown default` case to a `switch` over `request.state`,
+its segments, or an attachment's kind or source,
+and throw `DecisionError.unsupportedState(_:)` there.
 
 To migrate an executor from version 0.9,
 replace `decide(_ questions: [Question], about state: DecisionState)`

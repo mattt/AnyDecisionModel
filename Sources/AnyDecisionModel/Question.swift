@@ -12,8 +12,13 @@ import Foundation
 /// such as `.binary(BinaryQuestion(instructions: "Is this urgent?"))`.
 ///
 /// More kinds of question can be added.
-/// When a package that depends on this package builds with Swift 6.4 or later,
-/// a `switch` over a question in that package needs an `@unknown default` case.
+/// In a package that depends on this package,
+/// a compiler that has the `nonexhaustive` attribute (Swift 6.4 or later)
+/// reports a `switch` over a question that has no fallback case:
+/// as an error in the Swift 6 language mode,
+/// and as a warning in the Swift 5 language mode.
+/// Add an `@unknown default` case rather than `default`,
+/// so that the compiler still warns about a known case that the `switch` leaves out.
 /// Code in this package, including its tests, needs no such case.
 ///
 /// - Note: In version 0.11 and earlier,
