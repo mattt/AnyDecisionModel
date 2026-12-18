@@ -178,6 +178,26 @@ struct JointSchemaEncodingTests {
         }
     }
 
+    /// A value built in code keeps Python's `int` and `float` forms,
+    /// and the same text decoded with `JSONDecoder` loses the `float` forms of whole numbers.
+    @Test func intsAndDoublesRenderLikePython() throws {
+        let value: JSONValue = [27, .double(27), .double(-0.0), .double(1e16)]
+        #expect(JointSchemaEncoding.render(value) == "[27,27.0,-0.0,1e+16]")
+
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: Data("[27,27.0,-0.0,1e+16]".utf8))
+        #expect(JointSchemaEncoding.render(decoded) == "[27,27,0,10000000000000000]")
+    }
+
+    /// An integer outside the range of `Int` decodes as a `Double`
+    /// and renders in exponent form, where Python keeps every digit.
+    @Test func integersOutsideIntRenderInExponentForm() throws {
+        let decoded = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data("[-9223372036854775809,9223372036854775808]".utf8)
+        )
+        #expect(JointSchemaEncoding.render(decoded) == "[-9.223372036854776e+18,9.223372036854776e+18]")
+    }
+
     @Test func nonFiniteNumbersRenderLikePython() {
         #expect(
             JointSchemaEncoding.render([.double(.nan), .double(.infinity), .double(-.infinity)])
