@@ -363,7 +363,8 @@ public struct ChoiceOption: Hashable, Sendable {
 /// One level of a score question.
 ///
 /// A string literal creates a level with that label and no description.
-/// Backends send a level with a description to the model as "label: description".
+/// Most backends send a level with a description to the model as "label: description".
+/// The OpenAI backend sends the label and the description as separate fields.
 public struct ScoreLevel: Hashable, Sendable, ExpressibleByStringLiteral {
     /// The level label, such as "Calm".
     public var label: String

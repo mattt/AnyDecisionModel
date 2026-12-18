@@ -122,7 +122,8 @@ import Foundation
 
         /// Removes this model's weights from the shared cache.
         ///
-        /// Existing sessions keep their loaded weights until they are released.
+        /// Requests in progress keep the weights until they finish.
+        /// A session's next request loads the weights again.
         public func removeFromCache() {
             loadCache.remove(cacheKey)
         }

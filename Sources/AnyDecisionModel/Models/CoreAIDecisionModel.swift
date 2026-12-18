@@ -157,7 +157,8 @@ import Foundation
 
         /// Removes this model's engine from the shared cache.
         ///
-        /// Existing sessions keep their loaded engine until they are released.
+        /// Requests in progress keep the engine until they finish.
+        /// A session's next request loads the engine again.
         public func removeFromCache() {
             DeciderCache.shared.remove(cacheKey)
         }

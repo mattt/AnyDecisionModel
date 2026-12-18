@@ -97,8 +97,10 @@ The package has no backend for Google's on-device
 - Swift 6.2+
 - macOS 26+ / iOS 26+ / Linux (core library, Jev, Ollama, System One, Gemini, and OpenAI backends only)
 - Ollama: Ollama v0.35.0 or later (v0.40.5 or later for cloud models)
-- MLX: Apple silicon and the Metal toolchain
-  (`xcodebuild -downloadComponent MetalToolchain`)
+- MLX: Swift 6.4+ from Xcode 27, Apple silicon, and the Metal toolchain
+  (`xcodebuild -downloadComponent MetalToolchain`).
+  The resolved mlx-swift 0.33.0 needs Swift 6.3 or later,
+  and the package builds the `MLX` trait in CI only with Swift 6.4.
 - Core AI: Xcode 27 to build, macOS 27 or iOS 27 to run
 - llama.cpp: a GGUF model file with a chat template that llama.cpp supports
 
@@ -870,7 +872,11 @@ if #available(macOS 27, iOS 27, *) {
 Pass a chat model's identifier from the coreai-kit catalog with `modelID:`;
 `qwen3-0.6b` is a 352 MB download.
 Pass `bundle:` to load a bundle that is already on disk.
-The model uses the same prompt, labels, limits, and options as the MLX backend.
+The model uses the same prompt, labels, and limits as the MLX backend's standard format,
+and has its `rotationDebiasing`, `prefixCaching`, `closedThinkFallback`, and `systemPrompt` options.
+Prefix caching is on by default.
+The model has no `maximumBatchSize` or `promptFormat`,
+so it doesn't run d1 or Nemotron Decision models.
 
 If a file imports both `AnyDecisionModel` and `CoreAIKit`,
 write `AnyDecisionModel.DecisionError`,
@@ -893,10 +899,12 @@ Pass the path of a GGUF file with `modelPath:`.
 The prompt uses the chat template embedded in the GGUF file,
 applied by `llama_chat_apply_template`,
 which supports a predefined list of templates rather than full Jinja.
-The model uses the same prompt, labels, limits, and options as the MLX backend,
-except prefix caching:
+The model uses the same prompt, labels, and limits as the MLX backend's standard format,
+and has its `rotationDebiasing`, `closedThinkFallback`, and `systemPrompt` options.
+It has no `prefixCaching`:
 each session clears its context between questions,
 so the state is evaluated again for every question.
+It also has no `maximumBatchSize` or `promptFormat`.
 Pass `gpuLayers: 0` for CPU-only execution,
 and `closedThinkFallback: true` for reasoning models
 whose templates open a thinking block.
@@ -1539,7 +1547,7 @@ A low value means that the model wanted to reply with something else.
 - Calibration was fitted on two tasks.
   Whether it transfers to other tasks is untested.
 - Do not rely on typed output alone to resist injected instructions.
-- Inference is not optimized beyond prefix caching.
+- Inference is not optimized beyond prefix caching and the MLX backend's batches of prompts.
 
 ## Development
 

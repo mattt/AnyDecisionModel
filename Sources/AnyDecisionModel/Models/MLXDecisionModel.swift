@@ -24,7 +24,8 @@ import Foundation
     /// ``PromptFormat/nemotronDecision(layout:)`` uses the checkpoint's codes and limits instead.
     ///
     /// Sessions share loaded weights.
-    /// Each session keeps its own cache for the prompt prefix that contains the state,
+    /// With ``prefixCaching``, which is off by default,
+    /// each session keeps its own cache for the prompt prefix that contains the state,
     /// and every question runs on a copy of that cache.
     ///
     /// Probabilities are raw by default. Set ``calibration`` to apply a fitted calibration.

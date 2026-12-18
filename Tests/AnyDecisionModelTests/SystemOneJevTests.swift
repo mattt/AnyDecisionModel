@@ -244,7 +244,7 @@ struct SystemOneJevTests {
         )
     }
 
-    @Test func missingUsageDecodesAsZero() async throws {
+    @Test func missingUsageDecodesAsNil() async throws {
         let host = StubURLProtocol.Host()
         host.enqueue(json: #"{"model": "m", "answers": {"0": {"noul": 0.5}}}"#)
         let session = DecisionSession(model: makeModel(host), state: "state")
