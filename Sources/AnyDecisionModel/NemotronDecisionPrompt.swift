@@ -15,11 +15,11 @@ import Foundation
 /// The answer is a softmax over the logits of the option codes at the readout token,
 /// at the temperature that `decision.json` sets for the question type.
 ///
-/// A JSON state can differ from `decision_utils.py`'s in two ways that `JSONValue` causes:
+/// A JSON state can differ from `decision_utils.py`'s in the three ways that ``PythonJSON`` lists:
 /// object keys are sorted,
-/// and a number that `JSONDecoder` reads as a whole number, such as `27.0`,
-/// is written as an integer.
-/// See ``PythonJSON``.
+/// a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+/// is written as an integer,
+/// and an integer outside the range of `Int` loses digits and is written in exponent form.
 ///
 /// The helpers here do not depend on MLX,
 /// so they can be tested with a synthetic tokenizer and synthetic logits.

@@ -7,11 +7,11 @@ import Foundation
 /// with its defaults:
 /// no system turn, every state written as the value it is,
 /// each option written as its code and its description, and no calibration.
-/// A JSON state can differ from `prompt.py`'s in two ways that `JSONValue` causes:
+/// A JSON state can differ from `prompt.py`'s in the three ways that ``PythonJSON`` lists:
 /// object keys are sorted,
-/// and a number that `JSONDecoder` reads as a whole number, such as `27.0`,
-/// is written as an integer.
-/// See ``stateBlock(_:)``.
+/// a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+/// is written as an integer,
+/// and an integer outside the range of `Int` loses digits and is written in exponent form.
 /// The model reads each answer from the next-token distribution
 /// at the end of the prompt.
 /// Each answer scores the largest log-probability among its tokens,
@@ -117,12 +117,7 @@ enum D1LFM2Prompt {
     /// A string is written as it is.
     /// Any other value is written as JSON with an indent of two spaces,
     /// as Python's `json.dumps(state, ensure_ascii=False, indent=2)` writes it,
-    /// with two differences.
-    /// `JSONValue` objects have no key order, so object keys are sorted by code point.
-    /// `JSONDecoder` reads a JSON number such as `27.0` or `-0.0` as a whole number,
-    /// so a state decoded from JSON text has ``JSONValue/int(_:)`` for it,
-    /// which is written as an integer,
-    /// where Python reads a `float` and writes `27.0` or `-0.0`.
+    /// with the differences that ``PythonJSON`` lists.
     static func stateBlock(_ value: JSONValue) -> String {
         if case .string(let text) = value {
             return "\(text)\n\n"

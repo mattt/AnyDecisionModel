@@ -147,6 +147,11 @@ enum JointSchemaEncoding {
     /// `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
     /// A ``JSONValue/int(_:)`` renders as a Python `int`,
     /// and a ``JSONValue/double(_:)`` as a Python `float`, such as `27.0`.
+    /// The reference also sorts keys,
+    /// but a JSON state can differ from the reference's in the two numeric ways that ``PythonJSON`` lists:
+    /// a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+    /// is written as an integer,
+    /// and an integer outside the range of `Int` loses digits and is written in exponent form.
     static func render(_ value: JSONValue) -> String {
         if case .string(let text) = value {
             return text

@@ -5,7 +5,21 @@ import Foundation
 ///
 /// A ``JSONValue/int(_:)`` is written as a Python `int`,
 /// and a ``JSONValue/double(_:)`` as a Python `float`, by ``float(_:)``.
-/// `JSONValue` objects have no key order, so object keys are sorted by code point.
+///
+/// A JSON state can differ from what Python writes for the same JSON text
+/// in three ways, which the d1, Nemotron, and Clef prompts share:
+///
+/// - `JSONValue` objects have no key order, so object keys are sorted by code point.
+/// - `JSONDecoder` reads a JSON number such as `27.0`, `-0.0`, or `1e+16`
+///   as a whole number, so it decodes as ``JSONValue/int(_:)``
+///   and is written as an integer, such as `27`, `0`, or `10000000000000000`.
+///   Python reads a `float` and writes `27.0`, `-0.0`, or `1e+16`.
+/// - An integer outside the range of `Int`, such as `-9223372036854775809`,
+///   decodes as the nearest ``JSONValue/double(_:)``, which can lose digits,
+///   and is written in exponent form, such as `-9.223372036854776e+18`.
+///   Python keeps every digit of an `int`.
+///   For an exact identifier outside the range of `Int`,
+///   send a JSON string if the input schema allows one.
 enum PythonJSON {
     /// Encodes a JSON value.
     ///
