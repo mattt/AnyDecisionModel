@@ -23,10 +23,16 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", .upToNextMinor(from: "3.33.0")),
-        .package(url: "https://github.com/huggingface/swift-huggingface", "0.9.0" ..< "2.0.0"),
+        // `HubClient` is public in the MLX models.
+        // coreai-kit 0.8.0 requires swift-huggingface `0.11.0..<1.0.0`,
+        // so the range keeps 0.11 and later 0.x releases
+        // until coreai-kit allows 1.x.
+        .package(url: "https://github.com/huggingface/swift-huggingface", "0.11.0" ..< "2.0.0"),
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.4.0"),
         .package(url: "https://github.com/huggingface/swift-jinja", "2.4.2" ..< "4.0.0"),
-        .package(url: "https://github.com/john-rocky/coreai-kit", from: "0.7.3"),
+        // `ModelStore` and `EngineVariant` are public in `CoreAIDecisionModel`,
+        // and a 0.x minor release of coreai-kit can change them.
+        .package(url: "https://github.com/john-rocky/coreai-kit", .upToNextMinor(from: "0.8.0")),
         .package(url: "https://github.com/mattt/llama.swift", .upToNextMajor(from: "3.0.0")),
         .package(url: "https://github.com/apple/swift-http-types", from: "1.5.0"),
     ],
