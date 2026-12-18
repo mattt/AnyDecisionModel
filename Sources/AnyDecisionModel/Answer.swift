@@ -26,14 +26,6 @@ import Foundation
 /// Add an `@unknown default` case rather than `default`,
 /// so that the compiler still warns about a known case that the `switch` leaves out.
 /// Code in this package, including its tests, needs no such case.
-///
-/// - Note: In version 0.11 and earlier,
-///   each case held the answer fields as associated values,
-///   such as `case .choice(let name, let probabilities, let confidence)`.
-///   Match the payload instead, as in `case .choice(let choice)`,
-///   and read `choice.value` and `choice.probability(of:)`.
-///   A binary answer is a ``Binary`` with a ``Binary/probability``.
-///   A score answer has no legend; ``Score/levels`` holds the question's levels.
 #if hasAttribute(nonexhaustive)
     @nonexhaustive
 #endif

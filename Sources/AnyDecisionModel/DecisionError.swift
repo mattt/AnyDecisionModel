@@ -42,65 +42,6 @@ import HTTPTypes
 /// text from a successful response, such as a provider's reason for blocking the input,
 /// and the message, body, and underlying error of an error that you create
 /// are kept as they are.
-///
-/// ## Migration from version 0.10
-///
-/// Through version 0.10, `DecisionError` is an enum,
-/// and version 0.11 makes it a struct.
-/// Most code that creates an error compiles unchanged,
-/// because most cases of the enum are now static factories or properties with the same message.
-/// Version 1.0 replaces two of them,
-/// as the next section describes.
-/// Other code needs these changes:
-///
-/// - `DecisionError` is not `Equatable` or `Hashable`,
-///   because ``underlyingError`` can hold any error.
-///   Replace `#expect(throws: DecisionError.missingCredentials)`
-///   and `error == .missingCredentials`
-///   with a comparison of ``kind``, and of ``message`` if needed.
-/// - Replace `catch DecisionError.requestFailed(let status, let detail, let headers)`
-///   with `catch let error as DecisionError where error.response != nil`,
-///   and read `error.response?.status.code`, ``body``, and `error.response?.headerFields`.
-///   An HTTP failure has the kind
-///   ``Kind/authenticationFailed``, ``Kind/quotaExceeded``, ``Kind/timedOut``,
-///   ``Kind/rateLimited``, or ``Kind/httpError``.
-/// - Replace `catch DecisionError.invalidResponse(let detail)`
-///   and the same pattern for the other cases
-///   with `catch let error as DecisionError where error.kind == .invalidResponse`,
-///   and read ``message``.
-///   A response body that can't be decoded now has the kind ``Kind/decodingError``,
-///   and a blocked input has the kind ``Kind/guardrailViolation``.
-/// - Replace `if case .unsupportedQuestion(let index, _) = error`
-///   with a check of ``kind`` and ``questionIndex``.
-/// - Replace `switch error` over the cases with `switch error.kind`,
-///   and add a `default` case.
-/// - Read `Retry-After` from ``retryAfter``
-///   in place of `headers["retry-after"]`.
-/// - Catch ``DecisionError`` with the kind ``Kind/unsupportedOption``
-///   in place of `SystemOneDecisionModel.ConfigurationError`
-///   for a request whose ``SystemOneDecisionModel/CustomOptions`` set a reserved key.
-/// - Catch `URLError` with the code `cancelled`, as well as `CancellationError`,
-///   for a remote model that is cancelled during a request.
-/// - Catch ``DecisionError`` with the kind ``Kind/invalidRequest``
-///   in place of `EncodingError` for a request body that a remote model can't encode.
-///   The `EncodingError` is in ``underlyingError``.
-///
-/// ## Migration to version 1.0
-///
-/// Version 1.0 gives each factory the name of the kind it creates,
-/// and removes the error type that duplicated a kind:
-///
-/// - Replace `inputBlocked(reason:message:)`
-///   with ``guardrailViolation(reason:message:)``.
-///   The error is the same.
-/// - Replace `requestFailed(statusCode:detail:headers:)`
-///   with ``init(response:body:)``,
-///   which takes an `HTTPResponse` and the body as `Data`.
-///   It maps the status code to a kind in the same way.
-/// - Catch ``DecisionError`` with the kind ``Kind/unsupportedOption``
-///   in place of `SystemOneDecisionModel.ConfigurationError`
-///   for an initializer whose `extraBody` or `headers` set a reserved key.
-///   The message names the key.
 public struct DecisionError: Error, Sendable, CustomStringConvertible, LocalizedError {
     /// What went wrong. More kinds can be added, so a `switch` over them needs a `default`.
     public struct Kind: Hashable, Sendable, CustomStringConvertible {
@@ -471,8 +412,6 @@ extension DecisionError {
     }
 
     /// Returns the error for a successful response body that can't be decoded.
-    ///
-    /// The message is the one that versions 0.9 and 0.10 used.
     static func decodingFailed(_ error: any Error) -> DecisionError {
         DecisionError(kind: .decodingError, message: "Invalid response: \(error)", underlyingError: error)
     }

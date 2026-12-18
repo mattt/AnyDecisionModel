@@ -250,8 +250,8 @@ extension DecisionCapabilities {
         /// as decoding does,
         /// so a source can always be created again from its ``rawValue``.
         /// This initializer never returns `nil`.
-        /// It stays failable so that code written for the enum that version 0.10 declared still compiles;
-        /// that enum returned `nil` for an unknown name.
+        /// It is failable, as an enumeration's raw-value initializer is,
+        /// so that code that unwraps its result compiles.
         ///
         /// - Parameter rawValue: The name of the source, such as `native`.
         public init?(rawValue: String) {

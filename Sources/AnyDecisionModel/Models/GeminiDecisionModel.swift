@@ -291,8 +291,9 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// The session already checks the largest number of questions, options, and levels
     /// through ``capabilities``.
     /// This method checks the number of questions again
-    /// for callers that use the executor directly,
-    /// after the state, as in version 0.8.
+    /// for callers that use the executor directly.
+    /// The executor calls it after it checks the state,
+    /// so a request with an invalid state and too many questions throws the state's error.
     ///
     /// - Throws: ``DecisionError/unsupportedQuestion(index:reason:)``
     ///   for the first question that the API would reject.
