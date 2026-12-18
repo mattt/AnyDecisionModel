@@ -16,7 +16,7 @@ import Foundation
 /// It returns the server's probabilities and confidence values unchanged.
 ///
 /// Use ``jev(baseURL:apiKey:modelID:session:retryPolicy:)``
-/// or ``ollama(modelID:baseURL:apiKey:keepAlive:session:)``
+/// or ``ollama(modelID:baseURL:apiKey:keepAlive:session:retryPolicy:)``
 /// for a model that is configured for Jev or Ollama.
 /// For another server, pass its configuration to the initializer:
 ///
@@ -458,8 +458,8 @@ extension SystemOneDecisionModel {
     ///
     /// The model needs Ollama v0.35.0 or later,
     /// or v0.40.5 or later for cloud models.
-    /// It sends an API key only when one is set
-    /// and does not retry failed requests.
+    /// It sends an API key only when one is set.
+    /// By default, it does not retry failed requests.
     /// The model's default body has `keep_alive` only when `keepAlive` is not `nil`.
     /// A request's ``CustomOptions/extraBody`` can add or replace `keep_alive`,
     /// so the request can have the field even when `keepAlive` is `nil`.
@@ -475,12 +475,15 @@ extension SystemOneDecisionModel {
     ///     and a negative value keeps it loaded.
     ///     `nil` uses the server's setting.
     ///   - session: The URL session for requests.
+    ///   - retryPolicy: The retry behavior for eligible HTTP failures.
+    ///     Defaults to ``RetryPolicy/never``.
     public static func ollama(
         modelID: String,
         baseURL: URL = ollamaDefaultBaseURL,
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? = ollamaEnvironmentAPIKey(),
         keepAlive: TimeInterval? = nil,
-        session: URLSession = URLSession(configuration: .default)
+        session: URLSession = URLSession(configuration: .default),
+        retryPolicy: RetryPolicy = .never
     ) -> SystemOneDecisionModel {
         var extraBody: [String: JSONValue] = [:]
         if let keepAlive {
@@ -496,7 +499,7 @@ extension SystemOneDecisionModel {
             capabilities: DecisionCapabilities(probabilitySource: .unspecified),
             extraBody: extraBody,
             session: session,
-            retryPolicy: .never
+            retryPolicy: retryPolicy
         )
     }
 }

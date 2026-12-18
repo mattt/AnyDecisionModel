@@ -67,6 +67,9 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// such as `gemini-decision-2` or `gemini-decision-1`.
     public let modelID: String
 
+    /// The retry behavior for eligible HTTP failures.
+    public let retryPolicy: RetryPolicy
+
     private let tokenProvider: @Sendable () -> String?
     private let urlSession: URLSession
 
@@ -80,17 +83,20 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     ///     Defaults to `gemini-decision-2`.
     ///     Pass `gemini-decision-1` to keep the earlier model.
     ///   - session: The URL session for requests.
+    ///   - retryPolicy: The retry behavior for eligible HTTP failures.
     public init(
         baseURL: URL = defaultBaseURL,
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? =
             GeminiDecisionModel.environmentAPIKey(),
         modelID: String = defaultModelID,
-        session: URLSession = URLSession(configuration: .default)
+        session: URLSession = URLSession(configuration: .default),
+        retryPolicy: RetryPolicy = .default
     ) {
         self.baseURL = baseURL
         self.tokenProvider = tokenProvider
         self.modelID = modelID
         self.urlSession = session
+        self.retryPolicy = retryPolicy
     }
 
     /// Returns the API key from the environment, or `nil` if none is set.
@@ -344,6 +350,8 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     }
 
     /// Sends a request and returns the decoded response.
+    ///
+    /// Eligible HTTP failures are retried according to ``retryPolicy``.
     private func send(_ request: GeminiRequest) async throws -> GeminiResponse {
         guard let apiKey = tokenProvider(), !apiKey.isEmpty else {
             throw DecisionError.missingCredentials
@@ -361,16 +369,18 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
         }
         let headers = ["x-goog-api-key": apiKey]
 
-        let data: Data
-        do {
-            (data, _) = try await urlSession.send(.post, url: url, headers: headers, body: body)
-        } catch let error as DecisionError {
-            throw Self.error(error)
-        }
-        do {
-            return try JSONDecoder().decode(GeminiResponse.self, from: data)
-        } catch {
-            throw DecisionError.decodingFailed(error)
+        return try await retryPolicy.run {
+            let data: Data
+            do {
+                (data, _) = try await urlSession.send(.post, url: url, headers: headers, body: body)
+            } catch let error as DecisionError {
+                throw Self.error(error)
+            }
+            do {
+                return try JSONDecoder().decode(GeminiResponse.self, from: data)
+            } catch {
+                throw DecisionError.decodingFailed(error)
+            }
         }
     }
 
