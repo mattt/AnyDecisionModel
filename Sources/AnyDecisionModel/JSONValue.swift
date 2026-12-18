@@ -15,19 +15,30 @@ import Foundation
 ///   which keeps the fields of a remote response that the backend doesn't read.
 ///
 /// The cases are the same as those of `JSONValue` in AnyLanguageModel,
-/// so a value converts between the two types without loss.
+/// so a value converts between the two types without loss
+/// when you map each case to the case with the same name.
+/// A conversion through JSON text can change a value.
+/// AnyLanguageModel's `JSONValue(_:)` initializer
+/// encodes a value of this type as JSON and decodes the result,
+/// so it turns `.double(27)` into `.int(27)`,
+/// turns `.double(-0.0)` into `.int(0)`,
+/// and throws for a value that isn't finite, such as `.double(.nan)`.
+/// A JSON state that you encode and decode again changes in the same way.
 /// The two packages declare separate types,
 /// so a file that imports both must qualify the name,
 /// such as `AnyDecisionModel.JSONValue`.
 ///
-/// A JSON number without a fractional part, such as `27`,
-/// decodes as ``int(_:)`` if it is in the range of `Int`,
-/// and any other number decodes as ``double(_:)``.
-/// `JSONDecoder` reads `27.0` and `1e3` as whole numbers,
-/// so they decode as ``int(_:)`` too.
-/// A number outside the range of `Double` can't be decoded.
+/// A JSON number decodes as ``int(_:)`` if `JSONDecoder` can read it as an `Int`,
+/// and otherwise as ``double(_:)`` if `JSONDecoder` can read it as a `Double`.
+/// Decoding fails for a number that neither type can hold, such as `1e400`.
+/// `JSONDecoder` reads a whole number such as `27.0` or `1e3` as an `Int`,
+/// so it decodes as ``int(_:)``.
+/// An integer outside the range of `Int`, such as `9223372036854775808`,
+/// decodes as the nearest ``double(_:)`` and can lose digits.
 ///
-/// You can create a JSON value with a literal:
+/// You can create a JSON value with a literal.
+/// Unlike AnyLanguageModel's `JSONValue`, this type has no `nil` literal,
+/// so write ``JSONValue/null`` for a JSON null:
 ///
 /// ```swift
 /// let value: JSONValue = [
@@ -45,11 +56,12 @@ import Foundation
     /// A JSON boolean value.
     case bool(Bool)
 
-    /// A JSON number without a fractional part.
+    /// A JSON number stored as an `Int`.
     case int(Int)
 
-    /// A JSON number with a fractional part.
+    /// A JSON number stored as a `Double`.
     ///
+    /// The value can be a whole number, such as the float literal `27.0`.
     /// A value that isn't finite, such as `Double.nan`, can't be encoded as JSON.
     case double(Double)
 
