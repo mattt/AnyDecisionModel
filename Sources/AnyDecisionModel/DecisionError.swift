@@ -104,6 +104,9 @@ import HTTPTypes
 public struct DecisionError: Error, Sendable, CustomStringConvertible, LocalizedError {
     /// What went wrong. More kinds can be added, so a `switch` over them needs a `default`.
     public struct Kind: Hashable, Sendable, CustomStringConvertible {
+        /// A short, readable name for the kind, such as "Rate limited".
+        ///
+        /// Compare kinds with `==`, not by their descriptions.
         public let description: String
 
         private init(_ description: String) {

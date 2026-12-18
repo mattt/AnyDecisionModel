@@ -119,6 +119,14 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
         return value
     }
 
+    /// The limits that the model checks before it sends a request.
+    ///
+    /// A request can have at most 1,000 questions,
+    /// and a choice or score question at most 255 options or levels.
+    /// The state can have image, audio, video, and document attachments.
+    /// Gemini doesn't say how it produces probabilities,
+    /// so ``DecisionCapabilities/probabilitySource`` is
+    /// ``DecisionCapabilities/ProbabilitySource/unspecified``.
     public var capabilities: DecisionCapabilities {
         DecisionCapabilities(
             maximumQuestions: Self.maximumQuestions,

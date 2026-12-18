@@ -96,6 +96,14 @@ import Foundation
             self.prefixCaching = prefixCaching
         }
 
+        /// The limits of the model's requests.
+        ///
+        /// The capabilities have no fixed limit on questions, options, or levels.
+        /// The head limits the length of each prompt instead:
+        /// a request throws before inference
+        /// if the state and one of its questions have more tokens than the head accepts.
+        /// The state can't have attachments.
+        /// Probabilities come from the decision head.
         public var capabilities: DecisionCapabilities {
             DecisionCapabilities(probabilitySource: .native)
         }
