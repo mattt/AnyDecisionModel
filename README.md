@@ -1108,7 +1108,8 @@ so the same request always has the same bytes.
 A request can have at most 1,000 questions,
 a choice must have 2 to 255 options,
 and a score must have 2 to 255 non-empty levels.
-The model checks these limits and Gemini's rules for option names before it sends a request.
+The session checks these limits before it sends a request,
+and the model checks Gemini's rules for option names and score levels.
 If Gemini blocks the input, the model throws a `DecisionError` with the kind `guardrailViolation`.
 
 To ask about images, audio, video, or PDF documents,

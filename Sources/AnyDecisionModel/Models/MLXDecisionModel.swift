@@ -25,8 +25,10 @@ import Foundation
     ///
     /// Sessions share loaded weights.
     /// With ``prefixCaching``, which is off by default,
-    /// each session keeps its own cache for the prompt prefix that contains the state,
+    /// each session that uses the standard or d1 prompt
+    /// keeps its own cache for the prompt prefix that contains the state,
     /// and every question runs on a copy of that cache.
+    /// ``PromptFormat/nemotronDecision(layout:)`` doesn't use this cache.
     ///
     /// Probabilities are raw by default. Set ``calibration`` to apply a fitted calibration.
     ///

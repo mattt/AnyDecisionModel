@@ -119,10 +119,13 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
         return value
     }
 
-    /// The limits that the model checks before it sends a request.
+    /// The limits of the Gemini Decisions API.
     ///
     /// A request can have at most 1,000 questions,
     /// and a choice or score question at most 255 options or levels.
+    /// A ``DecisionSession`` checks these limits before it calls the executor.
+    /// Of these limits, the executor checks only the number of questions,
+    /// so a direct call with too many options or levels reaches Gemini.
     /// The state can have image, audio, video, and document attachments.
     /// Gemini doesn't say how it produces probabilities,
     /// so ``DecisionCapabilities/probabilitySource`` is
