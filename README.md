@@ -1601,8 +1601,8 @@ and removes the error type that duplicated a kind:
   and see [Gemini](#gemini) before you switch.
 - `GeminiDecisionModel` retries HTTP 429, 503, and 529 with `RetryPolicy.default`.
   Pass `retryPolicy: .never` if you retry the requests yourself.
-- The `CoreAI` trait accepts only the 0.8 releases of coreai-kit,
-  and the package needs swift-huggingface 0.11 or later,
+- The `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases,
+  and the package needs swift-huggingface 1.0 or later,
   as [Installation](#installation) describes.
 
 ## Development
