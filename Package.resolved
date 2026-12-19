@@ -1,6 +1,24 @@
 {
-  "originHash" : "0708c3310b56a1c5bc98a8295cf4ae86304723c252846f9847457f80d9bb302d",
+  "originHash" : "374801d8518bdf8f7e690d4eb909e0c0bc7e74defcfc73e22d8b5c477cefa937",
   "pins" : [
+    {
+      "identity" : "coreai-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/john-rocky/coreai-kit",
+      "state" : {
+        "revision" : "e50f4d24b24c3a5c6c65db69be7838632762ac1b",
+        "version" : "0.8.1"
+      }
+    },
+    {
+      "identity" : "coreai-models",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/john-rocky/coreai-models",
+      "state" : {
+        "revision" : "6be53a54420ead84b35714178cce434a54c5da45",
+        "version" : "0.2.9-zoo"
+      }
+    },
     {
       "identity" : "eventsource",
       "kind" : "remoteSourceControl",
@@ -116,6 +134,15 @@
       "state" : {
         "revision" : "402a8a1105f52038b0949d9596981fc9e32bed17",
         "version" : "1.4.0"
+      }
+    },
+    {
+      "identity" : "xgrammar",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mlc-ai/xgrammar",
+      "state" : {
+        "revision" : "4d145cc13d878c751ebeed36af1c013074be76bc",
+        "version" : "0.2.2"
       }
     },
     {

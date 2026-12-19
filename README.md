@@ -133,14 +133,10 @@ Some public types come from the dependencies of these traits.
 [swift-huggingface](https://github.com/huggingface/swift-huggingface),
 and `CoreAIDecisionModel` takes a `ModelStore` and an `EngineVariant` from
 [coreai-kit](https://github.com/john-rocky/coreai-kit).
-coreai-kit is a 0.x package, so the `CoreAI` trait accepts only the 0.8 releases of coreai-kit;
+This package requires swift-huggingface 1.x.
+coreai-kit is a 0.x package,
+so the `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases;
 a later minor release needs a new release of this package.
-coreai-kit 0.8.0 requires swift-huggingface 0.11 or a later 0.x release,
-so this package accepts swift-huggingface 0.11 to 1.x
-until coreai-kit allows 1.x.
-Until then, `HubClient` comes from swift-huggingface 0.x
-if you enable the `MLX` and `CoreAI` traits together,
-and usually from 1.x if you enable `MLX` alone.
 
 ## Usage
 
@@ -1605,8 +1601,8 @@ and removes the error type that duplicated a kind:
   and see [Gemini](#gemini) before you switch.
 - `GeminiDecisionModel` retries HTTP 429, 503, and 529 with `RetryPolicy.default`.
   Pass `retryPolicy: .never` if you retry the requests yourself.
-- The `CoreAI` trait accepts only the 0.8 releases of coreai-kit,
-  and the package needs swift-huggingface 0.11 or later,
+- The `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases,
+  and the package needs swift-huggingface 1.0 or later,
   as [Installation](#installation) describes.
 
 ## Development
