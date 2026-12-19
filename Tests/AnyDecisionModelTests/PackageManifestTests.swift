@@ -9,17 +9,18 @@ import Testing
 struct PackageManifestTests {
     /// `ModelStore` and `EngineVariant` are public in `CoreAIDecisionModel`,
     /// so the range must exclude the next 0.x minor release.
+    /// coreai-kit 0.8.1 is the first release that accepts swift-huggingface 1.x,
+    /// so the range starts at 0.8.1.
     @Test func coreAIKitAcceptsOnlyPatchReleases() throws {
         let range = try requirement(for: "https://github.com/john-rocky/coreai-kit")
-        #expect(range == PackageVersion(0, 8, 0) ..< PackageVersion(0, 9, 0))
+        #expect(range == PackageVersion(0, 8, 1) ..< PackageVersion(0, 9, 0))
     }
 
-    /// `HubClient` is public in the MLX models.
-    /// coreai-kit 0.8.0 requires swift-huggingface `0.11.0..<1.0.0`,
-    /// so the range starts at 0.11.0 and stops before 2.0.0.
-    @Test func swiftHuggingFaceStartsAtTheCoreAIKitMinimum() throws {
+    /// `HubClient` is public in the MLX models,
+    /// so the range must accept only the 1.x releases.
+    @Test func swiftHuggingFaceAcceptsOnlyVersion1() throws {
         let range = try requirement(for: "https://github.com/huggingface/swift-huggingface")
-        #expect(range == PackageVersion(0, 11, 0) ..< PackageVersion(2, 0, 0))
+        #expect(range == PackageVersion(1, 0, 0) ..< PackageVersion(2, 0, 0))
     }
 
     /// `HTTPResponse` is public in `DecisionError`,
