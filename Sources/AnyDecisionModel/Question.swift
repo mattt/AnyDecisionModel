@@ -20,14 +20,6 @@ import Foundation
 /// Add an `@unknown default` case rather than `default`,
 /// so that the compiler still warns about a known case that the `switch` leaves out.
 /// Code in this package, including its tests, needs no such case.
-///
-/// - Note: In version 0.11 and earlier,
-///   each case held the question fields as associated values,
-///   such as `case .choice(let instructions, let options)`.
-///   Match the payload instead, as in `case .choice(let question)`,
-///   and read `question.instructions` and `question.options`.
-///   A score question's levels are ``ScoreLevel`` values;
-///   read the text of a level from its ``ScoreLevel/label``.
 #if hasAttribute(nonexhaustive)
     @nonexhaustive
 #endif
@@ -289,8 +281,8 @@ public struct DecisionKind: RawRepresentable, Hashable, Sendable, Codable, Custo
     /// as decoding does,
     /// so a kind can always be created again from its ``rawValue``.
     /// This initializer never returns `nil`.
-    /// It stays failable so that code written for the enum that version 0.10 declared still compiles;
-    /// that enum returned `nil` for an unknown name.
+    /// It is failable, as an enumeration's raw-value initializer is,
+    /// so that code that unwraps its result compiles.
     ///
     /// - Parameter rawValue: The name of the kind, such as `binary`.
     public init?(rawValue: String) {
@@ -363,7 +355,8 @@ public struct ChoiceOption: Hashable, Sendable {
 /// One level of a score question.
 ///
 /// A string literal creates a level with that label and no description.
-/// Backends send a level with a description to the model as "label: description".
+/// Most backends send a level with a description to the model as "label: description".
+/// The OpenAI backend sends the label and the description as separate fields.
 public struct ScoreLevel: Hashable, Sendable, ExpressibleByStringLiteral {
     /// The level label, such as "Calm".
     public var label: String

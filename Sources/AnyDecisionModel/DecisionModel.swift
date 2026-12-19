@@ -50,6 +50,13 @@ public protocol DecisionModelExecutor: Sendable {
     /// and sets each decision's ``DecisionSession/Decision/id``
     /// and each failed decision's ``DecisionError/questionIndex``.
     ///
+    /// A ``DecisionSession`` validates the questions before it calls this method:
+    /// it checks that each question is well formed
+    /// and that the batch is within the model's ``DecisionModel/capabilities``.
+    /// An executor that is called directly must not assume valid questions.
+    /// For example, a choice can have fewer than two options or duplicate option names,
+    /// and a batch can exceed the limits that the capabilities declare.
+    ///
     /// - Parameter request: The questions, the state that they are about, and the options.
     /// - Returns: A response with one decision for each question, in the order of the questions.
     func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response
@@ -243,8 +250,8 @@ extension DecisionCapabilities {
         /// as decoding does,
         /// so a source can always be created again from its ``rawValue``.
         /// This initializer never returns `nil`.
-        /// It stays failable so that code written for the enum that version 0.10 declared still compiles;
-        /// that enum returned `nil` for an unknown name.
+        /// It is failable, as an enumeration's raw-value initializer is,
+        /// so that code that unwraps its result compiles.
         ///
         /// - Parameter rawValue: The name of the source, such as `native`.
         public init?(rawValue: String) {

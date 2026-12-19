@@ -119,6 +119,17 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
         return value
     }
 
+    /// The limits of the Gemini Decisions API.
+    ///
+    /// A request can have at most 1,000 questions,
+    /// and a choice or score question at most 255 options or levels.
+    /// A ``DecisionSession`` checks these limits before it calls the executor.
+    /// Of these limits, the executor checks only the number of questions,
+    /// so a direct call with too many options or levels reaches Gemini.
+    /// The state can have image, audio, video, and document attachments.
+    /// Gemini doesn't say how it produces probabilities,
+    /// so ``DecisionCapabilities/probabilitySource`` is
+    /// ``DecisionCapabilities/ProbabilitySource/unspecified``.
     public var capabilities: DecisionCapabilities {
         DecisionCapabilities(
             maximumQuestions: Self.maximumQuestions,
@@ -283,8 +294,9 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// The session already checks the largest number of questions, options, and levels
     /// through ``capabilities``.
     /// This method checks the number of questions again
-    /// for callers that use the executor directly,
-    /// after the state, as in version 0.8.
+    /// for callers that use the executor directly.
+    /// The executor calls it after it checks the state,
+    /// so a request with an invalid state and too many questions throws the state's error.
     ///
     /// - Throws: ``DecisionError/unsupportedQuestion(index:reason:)``
     ///   for the first question that the API would reject.

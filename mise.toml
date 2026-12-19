@@ -7,7 +7,7 @@ description = "Resolve Swift package dependencies for the library"
 run = "mise run _swift -- package resolve"
 
 [tasks.build]
-description = "Build the core library and the Jev backend"
+description = "Build the library without traits: the core types and the remote backends"
 run = "mise run _swift -- build"
 
 [tasks."build:mlx"]

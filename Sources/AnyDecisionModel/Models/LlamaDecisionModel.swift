@@ -310,6 +310,13 @@ import Foundation
             URL(fileURLWithPath: modelPath).deletingPathExtension().lastPathComponent
         }
 
+        /// The limits of the model's requests.
+        ///
+        /// Choice options are labeled A to Z and score levels 0 to 9,
+        /// so a choice can have at most 26 options and a score at most 10 levels.
+        /// The number of questions has no limit,
+        /// and the state can't have attachments.
+        /// Probabilities come from the model's next-token distribution.
         public var capabilities: DecisionCapabilities {
             DecisionCapabilities(
                 maximumChoiceOptions: TokenScoring.choiceLabels.count,

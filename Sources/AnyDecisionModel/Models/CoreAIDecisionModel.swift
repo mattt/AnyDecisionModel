@@ -131,6 +131,13 @@ import Foundation
             self.systemPrompt = systemPrompt
         }
 
+        /// The limits of the model's requests.
+        ///
+        /// Choice options are labeled A to Z and score levels 0 to 9,
+        /// so a choice can have at most 26 options and a score at most 10 levels.
+        /// The number of questions has no limit,
+        /// and the state can't have attachments.
+        /// Probabilities come from the model's next-token distribution.
         public var capabilities: DecisionCapabilities {
             DecisionCapabilities(
                 maximumChoiceOptions: TokenScoring.choiceLabels.count,
@@ -150,7 +157,8 @@ import Foundation
 
         /// Removes this model's engine from the shared cache.
         ///
-        /// Existing sessions keep their loaded engine until they are released.
+        /// Requests in progress keep the engine until they finish.
+        /// A session's next request loads the engine again.
         public func removeFromCache() {
             DeciderCache.shared.remove(cacheKey)
         }

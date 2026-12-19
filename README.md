@@ -97,8 +97,10 @@ The package has no backend for Google's on-device
 - Swift 6.2+
 - macOS 26+ / iOS 26+ / Linux (core library, Jev, Ollama, System One, Gemini, and OpenAI backends only)
 - Ollama: Ollama v0.35.0 or later (v0.40.5 or later for cloud models)
-- MLX: Apple silicon and the Metal toolchain
-  (`xcodebuild -downloadComponent MetalToolchain`)
+- MLX: Swift 6.4+ from Xcode 27, Apple silicon, and the Metal toolchain
+  (`xcodebuild -downloadComponent MetalToolchain`).
+  The resolved mlx-swift 0.33.0 needs Swift 6.3 or later,
+  and the package builds the `MLX` trait in CI only with Swift 6.4.
 - Core AI: Xcode 27 to build, macOS 27 or iOS 27 to run
 - llama.cpp: a GGUF model file with a chat template that llama.cpp supports
 
@@ -211,9 +213,6 @@ A choice with fewer than two options decides nothing,
 so a session throws `DecisionError.invalidQuestion` for it
 before the model does any work.
 A score also needs at least two levels.
-Version 0.10 and earlier accepted a choice with one option.
-To migrate, remove a question that has only one possible answer,
-or add the alternatives that the model should consider.
 
 ### Batches
 
@@ -369,90 +368,6 @@ but each decision's diagnostics count the state as cached,
 so their sum isn't a part of the input count.
 Each field of `Diagnostics` is also optional.
 
-#### Migrating responses from version 0.11
-
-A response holds decisions in place of answers and a parallel array of diagnostics:
-
-- `response.answers[1]` becomes `try response.decisions[1].answer` or `try response.answers()[1]`.
-  The first form throws only that question's error,
-  and the second throws the first error in the batch.
-- `response.diagnostics[i]` becomes `response.decisions[i].diagnostics`,
-  which is optional, as are its four fields.
-- `response.usage.inputTokenCount` and `outputTokenCount` are `Int?`,
-  and `Usage()` has `nil` counts, not 0.
-  Unwrap them, as in `response.usage.inputTokenCount ?? 0`, where 0 is the right default.
-- `Response` stays `Hashable`, and the new `Decision` type is `Hashable`.
-  Two decisions are equal if their identifiers, diagnostics, and results are equal,
-  and a failure compares the error fields
-  that the [rule for decisions](#batches) lists.
-  An error's `underlyingError` doesn't take part.
-- A batch with a refusal or a malformed answer no longer throws from `decide(_:)`.
-  Check each decision, or call `answers()` to throw as before.
-- A backend builds a response with
-  `Response(modelID:decisions:usage:metadata:)`,
-  wrapping each answer as `Decision(.success(answer), diagnostics: diagnostics)`.
-  `Response(modelID:answers:usage:diagnostics:)` is removed.
-
-#### Migrating from version 0.11
-
-Code that builds questions with `.binary(instructions:criteria:)`,
-`.choice(instructions:options:)`, or `.score(instructions:levels:)` compiles unchanged.
-Code that matches the cases of `Question` or `Answer` needs these changes:
-
-- `case .choice(let instructions, let options)` becomes `case .choice(let question)`,
-  with `question.instructions` and `question.options`.
-  The binary and score cases change in the same way.
-- A score question's levels are `ScoreLevel` values.
-  `levels[i]` becomes `levels[i].label`.
-- `case .binary(let probability)` becomes `case .binary(let binary)`,
-  with `binary.probability`.
-- `case .choice(let name, let probabilities, let confidence)` becomes `case .choice(let choice)`,
-  with `choice.value`, `choice.probability(of:)`, and `choice.confidence`.
-- `case .score(let value, let probabilities, let legend, let confidence)`
-  becomes `case .score(let score)`.
-  The `legend` is removed; `score.levels` holds the question's levels.
-- `Score.levels` is `[ScoreLevel]`, so `score.levels[i]` becomes `score.levels[i].label`.
-  A comparison with an array of string literals, such as `score.levels == ["Calm", "Angry"]`,
-  compiles unchanged.
-- A `switch` in another package adds `@unknown default`.
-  A backend can throw `DecisionError.unsupportedQuestion` there.
-- A bare reference to a case name, such as `let make = Question.binary`,
-  now selects the case constructor, of type `(BinaryQuestion) -> Question`,
-  so a later call such as `make("Urgent?", nil)` doesn't compile.
-  Use a closure, as in `let make = { Question.binary(instructions: $0, criteria: $1) }`,
-  or the full name, `Question.binary(instructions:criteria:id:)`,
-  which takes the question's identifier as a third argument.
-  The same applies to `Question.choice` and `Question.score`.
-- A reference to a method or initializer as a function value
-  includes every parameter of the declaration,
-  including parameters with default values.
-  `Question.binary(instructions:criteria:)`, `DecisionSession.init(model:state:)`,
-  and `session.score(_:levels:)` no longer compile.
-  Use the full name, such as `session.score(_:levels:options:)`, or a closure.
-  The same applies to the initializers of `DecisionSession.Usage`, `DecisionCapabilities`,
-  `SystemOneDecisionModel`, and `MLXDecisionModel`.
-- A protocol requirement that a `DecisionSession` method met
-  with fewer parameters no longer has a witness,
-  because a default argument doesn't create a shorter method.
-  For example, `extension DecisionSession: Scoring {}` fails
-  for a requirement `func score(_ text: String, levels: [String]) async throws -> Score`.
-  Add `options: DecisionOptions?` to the requirement,
-  or implement the requirement with a method that calls the session.
-- `session.score(_:levels:)` takes `ScoreLevel` levels as `some Collection<ScoreLevel>`,
-  not `[ScoreLevel]`, as `Question.score(instructions:levels:id:)` already did.
-  An implicit member expression, such as `levels: .init(slice)`, now resolves to `[String]`
-  and doesn't compile.
-  Name the type, as in `levels: Array(slice)`.
-- A backend that built answers with the old case constructors,
-  such as `.binary(probability: p)` or `.choice(name:probabilities:confidence:)`,
-  builds them with the [public initializers](#custom-backends) instead,
-  as in `.binary(Binary(probability: p))`.
-  A reference such as `Answer.binary(probability:)` has no replacement with the same name;
-  use a closure, as in `let make: (Double) -> Answer = { .binary(Binary(probability: $0)) }`.
-- Version 0.11 ignored a remote binary answer's `confidence`.
-  Now a confidence outside -0.01 through 1.01, or one that isn't a number,
-  fails the answer's decision, as an out-of-range choice or score confidence does.
-
 A model's `capabilities` declare its limits,
 such as the kinds of questions it answers,
 the number of questions, options, levels, and attachments,
@@ -543,68 +458,6 @@ Nothing else is redacted:
 other response headers,
 text from a successful response, such as a provider's reason for blocking the input,
 and the fields of an error that you create are kept as they are.
-
-#### Migrating from version 0.10
-
-Through version 0.10, `DecisionError` is an enum,
-and version 0.11 makes it a struct.
-Most code that creates an error,
-such as `throw DecisionError.invalidQuestion(index: 0, reason: "Empty.")`,
-compiles unchanged, with the same message.
-Version 1.0 renames or replaces two factories;
-[Migrating errors from version 0.11](#migrating-errors-from-version-011) lists them.
-Other code needs these changes:
-
-- `DecisionError` is not `Equatable` or `Hashable`,
-  because `underlyingError` can hold any error.
-  `#expect(throws: DecisionError.missingCredentials)` and `error == .missingCredentials`
-  become a comparison of `error.kind`, and of `error.message` if needed.
-- `catch DecisionError.requestFailed(let status, let detail, let headers)` becomes
-  `catch let error as DecisionError where error.response != nil`,
-  with `error.response?.status.code`, `error.body`, and `error.response?.headerFields`.
-  The kind of an HTTP error is one of
-  `authenticationFailed`, `quotaExceeded`, `timedOut`, `rateLimited`, and `httpError`.
-- `catch DecisionError.invalidResponse(let detail)`,
-  and the same pattern for the other cases, becomes
-  `catch let error as DecisionError where error.kind == .invalidResponse`,
-  with `error.message`.
-  A response body that can't be decoded now has the kind `decodingError`,
-  and a blocked input has the kind `guardrailViolation`.
-- `case .unsupportedQuestion(let index, _)` becomes
-  a check of `error.kind` and `error.questionIndex`.
-- `switch error` over the cases becomes `switch error.kind`, with a `default` case.
-- `headers["retry-after"]` becomes `error.retryAfter`, a `Duration`.
-- A cancelled request to a remote model can throw `URLError` with the code `cancelled`,
-  where version 0.10 threw `CancellationError`.
-- `catch let error as EncodingError` for a request body that a remote model can't encode
-  becomes a check for the kind `invalidRequest`,
-  with the `EncodingError` in `error.underlyingError`.
-- `catch let error as SystemOneDecisionModel.ConfigurationError` for a request's options
-  becomes a check for the kind `unsupportedOption`.
-- `DecisionKind` and `DecisionCapabilities.ProbabilitySource` are now structs
-  with static members, such as `.binary` and `.native`.
-  Those spellings, `rawValue`, and `init?(rawValue:)` still compile,
-  and both still encode as strings.
-  `init?(rawValue:)` now accepts a name that the package does not know,
-  as decoding does, where the enum returned `nil`.
-  A `switch` over either needs a `default` case in place of `@unknown default`.
-
-#### Migrating errors from version 0.11
-
-Version 1.0 gives each factory the name of the kind it creates,
-and removes the error type that duplicated a kind:
-
-- `DecisionError.inputBlocked(reason:message:)` becomes
-  `DecisionError.guardrailViolation(reason:message:)`.
-  The error is the same.
-- `DecisionError.requestFailed(statusCode:detail:headers:)` becomes
-  `DecisionError(response:body:)`,
-  which takes an `HTTPResponse` and the body as `Data`.
-  It maps the status code to a kind in the same way.
-- `catch let error as SystemOneDecisionModel.ConfigurationError`
-  around the `SystemOneDecisionModel` initializer becomes
-  `catch let error as DecisionError where error.kind == .unsupportedOption`.
-  The message names the key.
 
 ## Backends
 
@@ -887,7 +740,11 @@ if #available(macOS 27, iOS 27, *) {
 Pass a chat model's identifier from the coreai-kit catalog with `modelID:`;
 `qwen3-0.6b` is a 352 MB download.
 Pass `bundle:` to load a bundle that is already on disk.
-The model uses the same prompt, labels, limits, and options as the MLX backend.
+The model uses the same prompt, labels, and limits as the MLX backend's standard format,
+and has its `rotationDebiasing`, `prefixCaching`, `closedThinkFallback`, and `systemPrompt` options.
+Prefix caching is on by default.
+The model has no `maximumBatchSize` or `promptFormat`,
+so it doesn't run d1 or Nemotron Decision models.
 
 If a file imports both `AnyDecisionModel` and `CoreAIKit`,
 write `AnyDecisionModel.DecisionError`,
@@ -910,10 +767,12 @@ Pass the path of a GGUF file with `modelPath:`.
 The prompt uses the chat template embedded in the GGUF file,
 applied by `llama_chat_apply_template`,
 which supports a predefined list of templates rather than full Jinja.
-The model uses the same prompt, labels, limits, and options as the MLX backend,
-except prefix caching:
+The model uses the same prompt, labels, and limits as the MLX backend's standard format,
+and has its `rotationDebiasing`, `closedThinkFallback`, and `systemPrompt` options.
+It has no `prefixCaching`:
 each session clears its context between questions,
 so the state is evaluated again for every question.
+It also has no `maximumBatchSize` or `promptFormat`.
 Pass `gpuLayers: 0` for CPU-only execution,
 and `closedThinkFallback: true` for reasoning models
 whose templates open a thinking block.
@@ -1114,21 +973,6 @@ Every `SystemOneDecisionModel` reads the same request options,
 so put a field that belongs to one server, such as provider routing, on the model.
 The model retries like the Jev model; pass `retryPolicy: .never` to disable retries.
 
-#### Migrating `JevDecisionModel` and `OllamaDecisionModel` from version 0.11
-
-Version 1.0 removes `JevDecisionModel` and `OllamaDecisionModel`.
-Call `SystemOneDecisionModel.jev(…)` or `SystemOneDecisionModel.ollama(…)`
-with the same arguments.
-Without request options, they send the same requests.
-The 0.11 types ignored `options[custom: SystemOneDecisionModel.self]`,
-but the factories apply its `extraBody` and `extraHeaders` to each request.
-If your session or request options set them,
-the request changes: for example, `extraBody["keep_alive"]` replaces the `keepAlive:` value,
-and a reserved key, such as `Authorization`, throws before the request is sent.
-To read an API key yourself,
-read `TYPESAFE_AI_API_KEY` (or `TYPESAFE_API_KEY`) for Jev
-and `OLLAMA_API_KEY` for Ollama.
-
 #### Images
 
 By default, `SystemOneDecisionModel` sends text and JSON states only,
@@ -1283,7 +1127,8 @@ so the same request always has the same bytes.
 A request can have at most 1,000 questions,
 a choice must have 2 to 255 options,
 and a score must have 2 to 255 non-empty levels.
-The model checks these limits and Gemini's rules for option names before it sends a request.
+The session checks these limits before it sends a request,
+and the model checks Gemini's rules for option names and score levels.
 If Gemini blocks the input, the model throws a `DecisionError` with the kind `guardrailViolation`.
 
 To ask about images, audio, video, or PDF documents,
@@ -1499,17 +1344,6 @@ Add an `@unknown default` case to a `switch` over `request.state`,
 its segments, or an attachment's kind or source,
 and throw `DecisionError.unsupportedState(_:)` there.
 
-To migrate an executor from version 0.9,
-replace `decide(_ questions: [Question], about state: DecisionState)`
-with `decide(_ request: DecisionRequest)`,
-and read `request.questions` and `request.state`.
-The package has no adapter between the two requirements,
-so an executor with the old method no longer conforms.
-Most calls to `DecisionSession` compile unchanged.
-References to its methods as function values, protocol conformances that its methods meet,
-and `ScoreLevel` levels given as an implicit member expression change
-as [Migrating from version 0.11](#migrating-from-version-011) describes.
-
 ## Calibration and confidence
 
 Raw probabilities from language models are often overconfident.
@@ -1558,7 +1392,222 @@ A low value means that the model wanted to reply with something else.
 - Calibration was fitted on two tasks.
   Whether it transfers to other tasks is untested.
 - Do not rely on typed output alone to resist injected instructions.
-- Inference is not optimized beyond prefix caching.
+- Inference is not optimized beyond prefix caching and the MLX backend's batches of prompts.
+
+## Migrating from version 0.11
+
+Version 1.0 changes the API in the ways below.
+Most code that asks questions,
+such as `session.probability(of:)`, `session.choice(_:from:)`,
+or `.binary(instructions:criteria:)`, compiles unchanged.
+
+### Questions and answers
+
+Each case of `Question` and `Answer` holds a payload structure
+in place of associated values.
+Code that builds questions with `.binary(instructions:criteria:)`,
+`.choice(instructions:options:)`, or `.score(instructions:levels:)` compiles unchanged.
+Code that matches the cases needs these changes:
+
+- `case .choice(let instructions, let options)` becomes `case .choice(let question)`,
+  with `question.instructions` and `question.options`.
+  The binary and score cases change in the same way.
+- A score question's levels are `ScoreLevel` values.
+  `levels[i]` becomes `levels[i].label`.
+- `case .binary(let probability)` becomes `case .binary(let binary)`,
+  with `binary.probability`.
+- `case .choice(let name, let probabilities, let confidence)` becomes `case .choice(let choice)`,
+  with `choice.value`, `choice.probability(of:)`, and `choice.confidence`.
+  `probabilities["name"]` returned `nil` for a name that isn't an option,
+  but `choice.probability(of:)` returns 0.
+  To tell a missing option from one with a probability of 0,
+  look the option up in `choice.distribution`.
+- `case .score(let value, let probabilities, let legend, let confidence)`
+  becomes `case .score(let score)`.
+  The `legend` is removed; `score.levels` holds the question's levels.
+- `Score.levels` is `[ScoreLevel]`, so `score.levels[i]` becomes `score.levels[i].label`.
+  A comparison with an array of string literals, such as `score.levels == ["Calm", "Angry"]`,
+  compiles unchanged.
+- A bare reference to a case name, such as `let make = Question.binary`,
+  now selects the case constructor, of type `(BinaryQuestion) -> Question`,
+  so a later call such as `make("Urgent?", nil)` doesn't compile.
+  Use a closure, as in `let make = { Question.binary(instructions: $0, criteria: $1) }`,
+  or the full name, `Question.binary(instructions:criteria:id:)`,
+  which takes the question's identifier as a third argument.
+  The same applies to `Question.choice` and `Question.score`.
+- A backend that built answers with the old case constructors,
+  such as `.binary(probability: p)` or `.choice(name:probabilities:confidence:)`,
+  builds them with the [public initializers](#custom-backends) instead,
+  as in `.binary(Binary(probability: p))`.
+  A reference such as `Answer.binary(probability:)` has no replacement with the same name;
+  use a closure, as in `let make: (Double) -> Answer = { .binary(Binary(probability: $0)) }`.
+- Version 0.11 ignored a remote binary answer's `confidence`.
+  Now a confidence outside -0.01 through 1.01, or one that isn't a number,
+  fails the answer's decision, as an out-of-range choice or score confidence does.
+  A missing or `null` confidence still succeeds, with a `confidence` of `nil`.
+
+### Responses
+
+A response holds a decision for each question
+in place of an array of answers and a parallel array of diagnostics:
+
+- `response.answers[1]` becomes `try response.decisions[1].answer` or `try response.answers()[1]`.
+  The first form throws only that question's error,
+  and the second throws the first error in the batch.
+- `response.diagnostics[i]` becomes `response.decisions[i].diagnostics`,
+  which is optional, as are its four fields.
+  A backend that leaves out `duration` now gets `nil`, not `.zero`,
+  so its diagnostics aren't equal to diagnostics with a `duration` of `.zero`.
+- A batch with a refusal or a malformed answer no longer throws from `decide(_:)`.
+  Check each decision, or call `answers()` to throw as before.
+- A System One `refusal` answer has the kind `refusal`,
+  where version 0.11 failed the whole response with the kind `decodingError`.
+  A `catch` for `decodingError` no longer catches it,
+  in a batch or in a call that asks one question.
+  Catch the kind `refusal` too.
+- A System One response's `usage.cached_tokens` is now read as `cachedInputTokenCount`.
+  Version 0.11 ignored the field,
+  but now a value that isn't an integer, such as `"96"`, fails the whole request
+  with the kind `decodingError`.
+  A server must send an integer or leave the field out.
+- `response.usage.inputTokenCount` and `outputTokenCount` are `Int?`,
+  and `Usage()` has `nil` counts, not 0.
+  Unwrap them, as in `response.usage.inputTokenCount ?? 0`, where 0 is the right default.
+- `Response` stays `Hashable`, and the new `Decision` type is `Hashable`,
+  with the equality that [Batches](#batches) describes.
+- A backend builds a response with
+  `Response(modelID:decisions:usage:metadata:)`,
+  wrapping each answer as `Decision(.success(answer), diagnostics: diagnostics)`.
+  `Response(modelID:answers:usage:diagnostics:)` is removed.
+
+### Function references and protocol conformances
+
+Version 1.0 removes the overloads that kept older parameter lists,
+and gives the remaining parameters default values,
+as [API compatibility](#api-compatibility) describes.
+Calls compile unchanged, but these uses change:
+
+- A reference to a method or initializer as a function value
+  includes every parameter of the declaration,
+  including parameters with default values.
+  `Question.binary(instructions:criteria:)`, `DecisionSession.init(model:state:)`,
+  and `session.score(_:levels:)` no longer compile.
+  Use the full name, such as `session.score(_:levels:options:)`, or a closure.
+  The same applies to the initializers of `DecisionSession.Usage`, `DecisionCapabilities`,
+  `SystemOneDecisionModel`, and `MLXDecisionModel`.
+- A protocol requirement that a `DecisionSession` method met no longer has a witness
+  if it leaves out `options:` or takes it as `DecisionOptions`.
+  Each method has one declaration, whose `options:` parameter is `DecisionOptions?` with a default value,
+  and a default argument doesn't create a shorter method.
+  For example, `extension DecisionSession: Scoring {}` fails
+  for a requirement `func score(_ text: String, levels: [String]) async throws -> Score`,
+  and also for `func score(_ text: String, levels: [String], options: DecisionOptions) async throws -> Score`.
+  The same applies to `decide`, `probability`, and `choice`.
+  Change the requirement's parameter to `options: DecisionOptions?`,
+  or implement the requirement with a method that calls the session.
+- `GeminiDecisionModel.init` and `SystemOneDecisionModel.ollama(…)` have a new `retryPolicy:` parameter,
+  so the references `GeminiDecisionModel.init(baseURL:apiKey:modelID:session:)`
+  and `SystemOneDecisionModel.ollama(modelID:baseURL:apiKey:keepAlive:session:)` don't compile.
+  Add `retryPolicy:` to the name or use a closure.
+- `GeminiDecisionModel` now has its own `CustomOptions` type, in place of `Never`.
+  A generic function constrained to `M.CustomOptions == Never` no longer accepts it.
+  Remove the constraint if the function doesn't read options.
+
+### Enumerations
+
+- Later versions can add cases to `Question`, `Answer`,
+  `DecisionState`, `DecisionState.Segment`,
+  `DecisionState.Attachment.Kind`, `DecisionState.Attachment.Source`,
+  `DecisionState.Attachment.ImageEncodingError`,
+  `GeminiDecisionModel.MediaResolution`, and `RetryPolicy.Strategy`.
+  With Swift 6.4 or later, a `switch` over one of them in your package
+  that has no fallback case is an error in the Swift 6 language mode
+  and a warning in the Swift 5 language mode.
+  Add an `@unknown default` case rather than `default`,
+  so that the compiler still warns about a known case that the `switch` leaves out.
+  A backend can throw `DecisionError.unsupportedQuestion` or `DecisionError.unsupportedState(_:)` there.
+- `MLXDecisionModel.PromptFormat` has a new case, `.nemotronDecision(layout:)`.
+  A `switch` that lists the three 0.11 cases and `@unknown default` now warns about it;
+  add a case for it.
+- `JSONValue` has the same cases as `JSONValue` in AnyLanguageModel:
+  `case number(Double)` becomes `case int(Int)` and `case double(Double)`.
+  Decoding tries `Int` first, then `Double`,
+  and fails for a number that neither type can hold, such as `1e400`.
+  `JSONDecoder` reads a whole number such as `27.0` as an `Int`,
+  so it decodes as `.int`.
+  An integer literal creates `.int` and a floating-point literal creates `.double`,
+  and `.int(27)` isn't equal to `.double(27)`.
+  Replace a pattern such as `case .number(let x)` with a case for each.
+  The two packages still declare separate types,
+  so a file that imports both must qualify the name, such as `AnyDecisionModel.JSONValue`.
+- Some code that compiles unchanged now gives different results because of the `JSONValue` cases:
+  - A floating-point literal with a whole value, such as `let state: JSONValue = 27.0`,
+    is now `.double(27)`, which the d1 and Clef prompts write as `27.0`, as Python does.
+    Version 0.11 wrote `27`.
+    Use `.int(27)` or the literal `27` to keep the earlier text.
+  - The Ollama factory stores `keepAlive:` as `.double` in `extraBody["keep_alive"]`,
+    so `model.extraBody["keep_alive"] == -1` is `false` for `keepAlive: -1`.
+    Compare with `.double(-1)` or `-1.0`,
+    or keep the `keepAlive` value that you passed.
+  - An integer literal larger than 2^53, such as `9007199254740993`,
+    is now sent exactly in a state or `extraBody`.
+    Version 0.11 rounded it to the nearest `Double`.
+
+### Errors
+
+Version 1.0 gives each factory the name of the kind it creates,
+and removes the error type that duplicated a kind:
+
+- `DecisionError.inputBlocked(reason:message:)` becomes
+  `DecisionError.guardrailViolation(reason:message:)`.
+  The error is the same.
+- `DecisionError.requestFailed(statusCode:detail:headers:)` becomes
+  `DecisionError(response:body:)`,
+  which takes an `HTTPResponse` and the body as `Data`.
+  It maps the status code to a kind in the same way.
+- `catch let error as SystemOneDecisionModel.ConfigurationError`
+  around the `SystemOneDecisionModel` initializer becomes
+  `catch let error as DecisionError where error.kind == .unsupportedOption`.
+  The message names the key.
+
+### Backends
+
+- Version 1.0 removes `JevDecisionModel` and `OllamaDecisionModel`.
+  Call `SystemOneDecisionModel.jev(…)` or `SystemOneDecisionModel.ollama(…)`
+  with the same arguments.
+  Without request options, a factory sends the same request as the type that it replaces would send in 1.0.
+  The requests still differ from those of 0.11
+  in the order of questions and options, as the next item describes,
+  and in the precision of large integers, as [Enumerations](#enumerations) describes.
+  The 0.11 types ignored `options[custom: SystemOneDecisionModel.self]`,
+  but the factories apply its `extraBody` and `extraHeaders` to each request.
+  If your session or request options set them,
+  the request changes: for example, `extraBody["keep_alive"]` replaces the `keepAlive:` value,
+  and a reserved key, such as `Authorization`, throws before the request is sent.
+  The members of the removed types have these replacements:
+  - `JevDecisionModel.RetryPolicy` becomes the top-level `RetryPolicy`.
+  - `JevDecisionModel.defaultBaseURL` and `OllamaDecisionModel.defaultBaseURL` have no public replacement.
+    Read `baseURL` on a model from the factory with the default URL,
+    as in `SystemOneDecisionModel.jev().baseURL`.
+  - `OllamaDecisionModel.keepAlive` has no replacement.
+    Keep the value that you pass to `keepAlive:` if you need it later.
+  - `environmentAPIKey()` has no replacement.
+    Read `TYPESAFE_AI_API_KEY` (or `TYPESAFE_API_KEY`) for Jev
+    and `OLLAMA_API_KEY` for Ollama.
+- System One and Gemini requests send the questions in batch order
+  and each choice question's options in the question's order.
+  Version 0.11 sorted the keys of a System One request,
+  so options were in name order and question `"10"` came before `"2"`,
+  and a Gemini request had no fixed order.
+  A server that reads position can return different probabilities.
+- `GeminiDecisionModel` defaults to `gemini-decision-2`.
+  Pass `modelID: "gemini-decision-1"` to keep the earlier model,
+  and see [Gemini](#gemini) before you switch.
+- `GeminiDecisionModel` retries HTTP 429, 503, and 529 with `RetryPolicy.default`.
+  Pass `retryPolicy: .never` if you retry the requests yourself.
+- The `CoreAI` trait accepts only the 0.8 releases of coreai-kit,
+  and the package needs swift-huggingface 0.11 or later,
+  as [Installation](#installation) describes.
 
 ## Development
 
