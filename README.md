@@ -669,17 +669,25 @@ d1's option codes,
 and for each answer the largest log-probability among its token variants,
 followed by a softmax.
 `systemPrompt` and `closedThinkFallback` don't apply.
-A JSON state can differ from what `prompt.py` writes in two ways,
-because of how `JSONValue` stores values:
+A JSON state can differ from what `prompt.py` writes in three ways,
+because of how `JSONValue` stores and decodes values:
 
 - d1 orders the keys of a JSON object as given,
   but `JSONValue` objects have no key order,
   so the model writes a JSON state with sorted keys.
-- `JSONValue` keeps every number as a `Double`,
-  so the model writes a whole number below 2^53 as an integer,
-  such as `27.0` as `27` and `-0.0` as `0`.
-  Python's JSON encoder keeps a `float` such as `27.0` as it is,
-  and writes the integer 2^53 without the `.0` that the model adds.
+- `JSONDecoder` reads a JSON number such as `27.0`, `-0.0`, or `1e+16`
+  as a whole number,
+  so a state decoded from JSON text has `.int` for it,
+  and the model writes it as an integer, such as `27`, `0`, or `10000000000000000`.
+  Python reads such a number as a `float` and writes it as it is.
+  A `.double` value that you create, such as `.double(27)`,
+  is written as Python writes a `float`, `27.0`.
+- An integer outside the range of `Int`, such as `-9223372036854775809`,
+  decodes as the nearest `.double`, which can lose digits,
+  and the model writes it in exponent form, such as `-9.223372036854776e+18`.
+  Python keeps every digit of an `int`.
+  For an exact identifier outside the range of `Int`,
+  send a JSON string if the input schema allows one.
 
 A top-level JSON null is d1's empty state:
 the prompt has the question only, with no state and no `QUESTION:` line.
@@ -693,8 +701,8 @@ the probabilities match mlx-vlm 0.8.0 on the same 8-bit weights
 within 3e-6 when mlx-vlm also computes in float32,
 and within 0.001 with mlx-vlm's float16 computation.
 The JSON states in these cases have sorted keys,
-and their whole numbers are integers,
-so the two differences above don't apply to them.
+and their whole numbers are integers in the range of `Int`,
+so the differences above don't apply to them.
 Prefix caching gives the same answers.
 These results need swift-transformers 1.4.0 or later:
 earlier versions split some runs of newlines differently from Hugging Face's tokenizers,
@@ -821,8 +829,15 @@ The Nemotron support has these limits:
   which `decision_utils.py` also rejects.
 - The checkpoint's third layout, `state_sees_all_questions`, isn't supported.
   A checkpoint whose `decision.json` selects it needs an explicit `layout:`.
-- A JSON state is written with sorted keys,
-  and whole numbers below 2^53 as integers, as with d1.
+- A JSON state differs from what `decision_utils.py` writes
+  in the same three ways as with d1:
+  keys are sorted,
+  a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+  is written as an integer,
+  and an integer outside the range of `Int` loses digits
+  and is written in exponent form.
+  For an exact identifier outside the range of `Int`,
+  send a JSON string if the input schema allows one.
 - `systemPrompt`, `closedThinkFallback`, `rotationDebiasing`, `prefixCaching`,
   and `maximumBatchSize` don't apply.
   Each question runs in its own forward pass.
@@ -849,6 +864,8 @@ the joint schema head of Cloudflare's [Clef](https://huggingface.co/Cloudflare/c
 [`mlx-community/clef-flash-4bit`](https://huggingface.co/mlx-community/clef-flash-4bit)
 is a 6.2 GB download, and its model card recommends a Mac with at least 16 GB of memory.
 Clef can read images and video, but this model reads text and JSON states only.
+The reference also sorts keys,
+but a JSON state can differ from what it writes in the two numeric ways listed for d1.
 A prompt can have at most 16,384 tokens;
 a longer prompt throws `DecisionError.unsupportedQuestion` before inference.
 Prefix caching is on by default.
@@ -1063,6 +1080,8 @@ The session checks each batch against `capabilities` before it sends a request.
 The response's `metadata` keeps the top-level fields that the model doesn't read,
 and the `usage` fields other than `input_tokens`, `output_tokens`, and `cached_tokens`
 in an object under the key `usage`.
+An integer in the range of `Int` is kept exactly,
+and a larger integer becomes the nearest `Double`.
 A field is left out if its value can't decode as a `JSONValue`,
 such as a number outside the range of `Double`,
 or an object or array that contains one.

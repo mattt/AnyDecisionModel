@@ -13,14 +13,22 @@ struct PythonJSONTests {
     }
 
     @Test(arguments: [
-        (27.0, "27"), (-3.0, "-3"), (0.0, "0"), (-0.0, "0"), (89.5, "89.5"), (-0.25, "-0.25"),
+        (27.0, "27.0"), (-3.0, "-3.0"), (0.0, "0.0"), (-0.0, "-0.0"), (89.5, "89.5"), (-0.25, "-0.25"),
         (0.1, "0.1"), (0.0001, "0.0001"), (0.00001, "1e-05"), (1.5e-7, "1.5e-07"),
         (123456789.125, "123456789.125"), (1e16, "1e+16"), (1.5e300, "1.5e+300"),
         (9007199254740992.0, "9007199254740992.0"), (4503599627370495.5, "4503599627370495.5"),
         (Double.nan, "NaN"), (Double.infinity, "Infinity"), (-Double.infinity, "-Infinity"),
     ])
-    func numbersMatchPython(value: Double, expected: String) {
-        #expect(PythonJSON.number(value) == expected)
+    func floatsMatchPython(value: Double, expected: String) {
+        #expect(PythonJSON.float(value) == expected)
+    }
+
+    /// Python writes an `int` with all its digits and a `float` with a fraction or an exponent.
+    @Test func intsAndDoublesMatchPython() {
+        #expect(
+            PythonJSON.encode([27, 27.0, .int(.max), .int(.min), .double(-0.0)])
+                == "[27, 27.0, 9223372036854775807, -9223372036854775808, -0.0]"
+        )
     }
 
     /// Python's `json.dumps(value, ensure_ascii=False)`

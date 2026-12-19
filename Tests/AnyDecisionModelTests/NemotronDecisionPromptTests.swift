@@ -640,9 +640,9 @@ struct NemotronDecisionPromptTests {
     @Test(arguments: [Double.nan, .infinity, -.infinity])
     func nonfiniteNumbersInAJSONStateAreRejected(number: Double) throws {
         let states: [JSONValue] = [
-            .number(number),
-            ["scores": [1, .number(number)]],
-            ["outer": ["inner": .number(number)]],
+            .double(number),
+            ["scores": [1, .double(number)]],
+            ["outer": ["inner": .double(number)]],
         ]
         for state in states {
             #expect {
@@ -656,10 +656,10 @@ struct NemotronDecisionPromptTests {
     @Test func d1KeepsWritingNonfiniteNumbers() throws {
         // d1's `prompt.py` writes Python's `json.dumps` defaults, which allow NaN and the infinities.
         #expect(
-            PythonJSON.encode([.number(.nan), .number(.infinity), .number(-.infinity)]) == "[NaN, Infinity, -Infinity]"
+            PythonJSON.encode([.double(.nan), .double(.infinity), .double(-.infinity)]) == "[NaN, Infinity, -Infinity]"
         )
         #expect(
-            PythonJSON.encode(["a": [.number(.nan), .number(-.infinity)]], indent: 2)
+            PythonJSON.encode(["a": [.double(.nan), .double(-.infinity)]], indent: 2)
                 == "{\n  \"a\": [\n    NaN,\n    -Infinity\n  ]\n}"
         )
     }
