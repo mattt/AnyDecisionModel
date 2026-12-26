@@ -1508,6 +1508,10 @@ Calls compile unchanged, but these uses change:
 - `GeminiDecisionModel` now has its own `CustomOptions` type, in place of `Never`.
   A generic function constrained to `M.CustomOptions == Never` no longer accepts it.
   Remove the constraint if the function doesn't read options.
+- `RetryPolicy` is no longer a `Sequence`,
+  and its `Retrier` iterator and `makeIterator()` are no longer public.
+  If your code reads the delays from a policy,
+  compute them from its `strategy`, `maximumInterval`, and `maximumRetries`.
 
 ### Enumerations
 
