@@ -59,6 +59,36 @@ import Testing
         }
     }
 
+    @Suite("LlamaDecisionModel chat template")
+    struct LlamaDecisionModelChatTemplateTests {
+        @Test func modelWithTemplateAnswers() async throws {
+            try await TinyLlamaModel.withFile(chatTemplate: TinyLlamaModel.chatML) { path in
+                let model = LlamaDecisionModel(modelPath: path, gpuLayers: 0)
+                defer { model.removeFromCache() }
+                let session = DecisionSession(model: model, state: "ticket")
+                let probability = try await session.probability(of: "Is this urgent?")
+                #expect(abs(probability - 0.5) < 1e-6)
+            }
+        }
+
+        @Test func modelWithoutTemplateIsUnavailable() async throws {
+            try await TinyLlamaModel.withFile(chatTemplate: nil) { path in
+                let model = LlamaDecisionModel(modelPath: path, gpuLayers: 0)
+                defer { model.removeFromCache() }
+                let session = DecisionSession(model: model, state: "ticket")
+                await expectDecisionError(
+                    .modelUnavailable(
+                        "The GGUF file has no chat template. "
+                            + "Use a file with a `tokenizer.chat_template` value, "
+                            + "such as a conversion of an instruction-tuned model."
+                    )
+                ) {
+                    _ = try await session.probability(of: "Is this urgent?")
+                }
+            }
+        }
+    }
+
     @Suite(
         "LlamaDecisionModel inference",
         .serialized,
