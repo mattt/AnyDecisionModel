@@ -96,6 +96,59 @@ struct CalibrationTests {
         let expected = sigmoid(log(p / (1 - p)) / 9.25 + 0.5)
         #expect(abs(result - expected) < 1e-12)
     }
+
+    @Test func codingRoundTrips() throws {
+        let calibration = Calibration(temperature: 6.5, binaryBias: 1)
+        let data = try JSONEncoder().encode(calibration)
+        #expect(try JSONDecoder().decode(Calibration.self, from: data) == calibration)
+    }
+
+    @Test(arguments: ["0", "-1", "\"NaN\"", "\"Infinity\""])
+    func decodingRejectsInvalidTemperature(temperature: String) {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        let data = Data(#"{"temperature": \#(temperature), "binaryBias": 0}"#.utf8)
+        #expect {
+            try decoder.decode(Calibration.self, from: data)
+        } throws: { error in
+            guard case DecodingError.dataCorrupted(let context) = error else { return false }
+            return context.codingPath.map(\.stringValue) == ["temperature"]
+                && context.debugDescription == "The temperature must be a finite number greater than 0."
+        }
+    }
+
+    #if os(macOS) || os(Linux)
+        // Swift 6.2 doesn't support a capture list in an exit test, so each value is a literal.
+        @Test func creatingWithInvalidTemperatureStopsTheProcess() async {
+            await #expect(processExitsWith: .failure) { _ = Calibration(temperature: 0) }
+            await #expect(processExitsWith: .failure) { _ = Calibration(temperature: -1) }
+            await #expect(processExitsWith: .failure) { _ = Calibration(temperature: .nan) }
+            await #expect(processExitsWith: .failure) { _ = Calibration(temperature: .infinity) }
+        }
+
+        @Test func settingInvalidTemperatureStopsTheProcess() async {
+            await #expect(processExitsWith: .failure) {
+                var calibration = Calibration.identity
+                calibration.temperature = 0
+            }
+            await #expect(processExitsWith: .failure) {
+                var calibration = Calibration.identity
+                calibration.temperature = -1
+            }
+            await #expect(processExitsWith: .failure) {
+                var calibration = Calibration.identity
+                calibration.temperature = .nan
+            }
+            await #expect(processExitsWith: .failure) {
+                var calibration = Calibration.identity
+                calibration.temperature = .infinity
+            }
+        }
+    #endif
 }
 
 @Suite("Token scoring")

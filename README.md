@@ -1351,6 +1351,11 @@ var model = MLXDecisionModel(modelID: "mlx-community/Qwen3-4B-Instruct-2507-4bit
 model.calibration = Calibration(temperature: 6.5, binaryBias: 1.0)
 ```
 
+The temperature must be finite and greater than 0.
+Decoding a `Calibration` with any other temperature throws a `DecodingError`,
+and creating one or setting its `temperature` stops the process,
+so check a value that your code computes before you use it.
+
 Fit a calibration on data that is separate from the data you evaluate.
 The values above come from one historical fit and are an example,
 not a recommended setting.
@@ -1606,6 +1611,10 @@ and removes the error type that duplicated a kind:
 - `GeminiDecisionModel` defaults to `gemini-decision-2`.
   Pass `modelID: "gemini-decision-1"` to keep the earlier model,
   and see [Gemini](#gemini) before you switch.
+- A `Calibration` temperature must be finite and greater than 0 wherever it is set.
+  Version 0.11 checked only the initializer, and accepted infinity there.
+  Now decoding an invalid temperature throws a `DecodingError`,
+  and assigning one to `temperature` stops the process.
 - `GeminiDecisionModel` retries HTTP 429, 503, and 529 with `RetryPolicy.default`.
   Pass `retryPolicy: .never` if you retry the requests yourself.
 - The `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases,
