@@ -14,8 +14,13 @@ import Foundation
 ///
 /// Fit calibration on data that is separate from the data you evaluate.
 public struct Calibration: Hashable, Sendable, Codable {
-    /// The temperature applied to log-probabilities. Must be greater than 0.
-    public var temperature: Double
+    /// The temperature applied to log-probabilities.
+    ///
+    /// The value must be finite and greater than 0.
+    /// Setting any other value stops the process.
+    public var temperature: Double {
+        didSet { precondition(Self.isValid(temperature: temperature), Self.invalidTemperatureMessage) }
+    }
 
     /// The bias added to binary log-odds after the temperature.
     public var binaryBias: Double
@@ -23,12 +28,38 @@ public struct Calibration: Hashable, Sendable, Codable {
     /// Creates a calibration.
     ///
     /// - Parameters:
-    ///   - temperature: The temperature applied to log-probabilities. Must be greater than 0.
+    ///   - temperature: The temperature applied to log-probabilities. Must be finite and greater than 0.
     ///   - binaryBias: The bias added to binary log-odds.
     public init(temperature: Double, binaryBias: Double = 0) {
-        precondition(temperature > 0, "The temperature must be greater than 0.")
+        precondition(Self.isValid(temperature: temperature), Self.invalidTemperatureMessage)
         self.temperature = temperature
         self.binaryBias = binaryBias
+    }
+
+    /// Creates a calibration from a decoder.
+    ///
+    /// - Throws: `DecodingError.dataCorrupted` if the temperature isn't finite and greater than 0.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let temperature = try container.decode(Double.self, forKey: .temperature)
+        guard Self.isValid(temperature: temperature) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .temperature,
+                in: container,
+                debugDescription: Self.invalidTemperatureMessage
+            )
+        }
+        self.init(
+            temperature: temperature,
+            binaryBias: try container.decode(Double.self, forKey: .binaryBias)
+        )
+    }
+
+    private static let invalidTemperatureMessage = "The temperature must be a finite number greater than 0."
+
+    /// Returns whether a temperature gives probabilities in the order of the log-probabilities.
+    private static func isValid(temperature: Double) -> Bool {
+        temperature.isFinite && temperature > 0
     }
 
     /// The calibration that leaves probabilities unchanged.
