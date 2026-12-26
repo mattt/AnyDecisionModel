@@ -224,11 +224,12 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// Only the server checks the context window and the sizes of files at URLs.
     ///
     /// - Throws: ``DecisionError/unsupportedState(_:)``
-    ///   for empty input, empty inline data, an unsupported MIME type,
+    ///   for empty input, a JSON state with NaN or an infinity,
+    ///   empty inline data, an unsupported MIME type,
     ///   a URL that isn't HTTPS, or inline data over the size limits.
     static func check(_ state: DecisionState) throws {
         if state.attachments.isEmpty,
-            try state.textOrJSONValue().promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            try state.promptText().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             throw DecisionError.unsupportedState("Gemini does not accept empty input.")
         }
@@ -631,7 +632,7 @@ enum GeminiInput: Encodable, Equatable {
     /// that `options` sets for its kind, if any.
     init(_ state: DecisionState, options: GeminiDecisionModel.CustomOptions = .init()) throws {
         guard case .segments(let segments) = state, !state.attachments.isEmpty else {
-            self = .text(try state.textOrJSONValue().promptText)
+            self = .text(try state.promptText())
             return
         }
         self = .blocks(

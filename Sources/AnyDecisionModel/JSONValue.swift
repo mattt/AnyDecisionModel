@@ -167,21 +167,11 @@ extension JSONValue: ExpressibleByDictionaryLiteral {
 // MARK: - Prompt text
 
 extension JSONValue {
-    /// The text used for this value in local model prompts.
+    /// Returns the text used for this value in prompts.
     ///
     /// Strings are used as they are.
     /// Other values are encoded as compact JSON with sorted keys,
     /// so that equal values always produce the same prompt tokens.
-    ///
-    /// A value that can't be encoded, such as a number that isn't finite,
-    /// is an empty string.
-    /// Use ``encodedPromptText()`` to get an error in place of the empty string.
-    var promptText: String {
-        (try? encodedPromptText()) ?? ""
-    }
-
-    /// Returns the text used for this value in prompts,
-    /// as ``promptText`` describes.
     ///
     /// - Throws: `EncodingError` if the value can't be encoded,
     ///   such as a number that isn't finite.

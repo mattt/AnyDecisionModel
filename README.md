@@ -470,6 +470,9 @@ then reads the probability of each label as the next token after the prompt.
 Binary questions use "yes" and "no",
 choices use A to Z, and scores use 0 to 9.
 So a choice can have at most 26 options and a score at most 10 levels.
+With this prompt, a JSON state with NaN or an infinity throws `DecisionError.unsupportedState`,
+because JSON can't represent the number.
+Replace it with `null` or a string, or leave it out.
 
 Language models tend to prefer an option because of its position in the list.
 Set `rotationDebiasing: true` to ask each choice question once per rotation of the options
@@ -1148,7 +1151,8 @@ and the model checks MIME types against Gemini's documented types,
 which include only PDF for documents.
 Inline data can total at most 100 MB in one request, and each inline PDF can be at most 50 MB.
 The model rejects an empty input, including text with only whitespace,
-and an attachment with no data.
+an attachment with no data,
+and a JSON state with NaN or an infinity.
 Only Gemini checks the context window and the sizes of files at URLs.
 
 Gemini reads images, videos, and PDF documents at a resolution that you can choose.
@@ -1565,6 +1569,12 @@ and removes the error type that duplicated a kind:
   around the `SystemOneDecisionModel` initializer becomes
   `catch let error as DecisionError where error.kind == .unsupportedOption`.
   The message names the key.
+
+Version 1.0 also throws `DecisionError.unsupportedState`
+for a JSON state with NaN or an infinity
+in the package's standard local prompt and in Gemini requests.
+In version 0.11, the standard prompt left the whole state out and the model still answered,
+and Gemini's error said that the input was empty.
 
 ### Backends
 

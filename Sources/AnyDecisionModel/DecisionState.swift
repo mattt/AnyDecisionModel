@@ -77,6 +77,24 @@ public enum DecisionState: Hashable, Sendable {
         }
     }
 
+    /// Returns the state as text, for the standard local prompt and Gemini.
+    ///
+    /// - Throws: ``DecisionError/unsupportedState(_:)``
+    ///   if the state has attachments,
+    ///   or if a JSON state has NaN or an infinity anywhere.
+    func promptText() throws -> String {
+        let value = try textOrJSONValue()
+        do {
+            return try value.encodedPromptText()
+        } catch {
+            // JSON encoding fails only for a number that isn't finite.
+            throw DecisionError.unsupportedState(
+                "The JSON state has NaN or an infinity, which JSON can't represent. "
+                    + "Replace the number with null or a string, or leave it out."
+            )
+        }
+    }
+
     /// The tagged form of a segments state.
     private func taggedJSONValue(_ segments: [Segment]) -> JSONValue {
         .object([Self.segmentsKey: .array(segments.map(\.jsonValue))])

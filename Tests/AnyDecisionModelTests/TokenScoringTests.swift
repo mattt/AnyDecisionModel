@@ -287,8 +287,27 @@ struct TokenScoringTests {
         #expect(binary.contains("Answer yes if: today\nAnswer no if: later"))
     }
 
-    @Test func structuredValuesRenderDeterministically() {
+    @Test(arguments: [Double.nan, .infinity, -.infinity])
+    func promptRejectsJSONStateThatIsNotFinite(number: Double) {
+        let states: [DecisionState] = [
+            .json(["temperature": .double(number), "ticket": "Checkout is down"]),
+            .json([1, ["nested": .double(number)]]),
+            .json(.double(number)),
+        ]
+        for state in states {
+            expectDecisionError(
+                .unsupportedState(
+                    "The JSON state has NaN or an infinity, which JSON can't represent. "
+                        + "Replace the number with null or a string, or leave it out."
+                )
+            ) {
+                try TokenScoring.userMessage(state: state, question: .binary(instructions: "Urgent?"))
+            }
+        }
+    }
+
+    @Test func structuredValuesRenderDeterministically() throws {
         let value: JSONValue = ["b": 1, "a": ["x", true]]
-        #expect(value.promptText == #"{"a":["x",true],"b":1}"#)
+        #expect(try value.encodedPromptText() == #"{"a":["x",true],"b":1}"#)
     }
 }
