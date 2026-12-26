@@ -11,7 +11,7 @@ import Foundation
 /// A `URLError`, such as a timeout in the URL session, is not retried either.
 /// The error's ``DecisionError/retryAfter`` value replaces the generated delay,
 /// and either delay is limited by ``maximumInterval``.
-public struct RetryPolicy: Hashable, Sendable, Sequence {
+public struct RetryPolicy: Hashable, Sendable {
     /// A strategy that determines how long to wait between retries.
     #if hasAttribute(nonexhaustive)
         @nonexhaustive
@@ -38,8 +38,8 @@ public struct RetryPolicy: Hashable, Sendable, Sequence {
 
     /// The total time during which the policy can produce delays.
     ///
-    /// The timeout starts when an iterator is created. A value of `nil`
-    /// disables this limit.
+    /// The timeout starts before the first attempt of each request.
+    /// A value of `nil` disables this limit.
     public let timeout: TimeInterval?
 
     /// The longest delay between requests.
@@ -93,15 +93,15 @@ public struct RetryPolicy: Hashable, Sendable, Sequence {
     public static let never = RetryPolicy(maximumRetries: 0)
 
     /// One use of a retry policy.
-    public struct Retrier: IteratorProtocol {
+    struct Retrier: IteratorProtocol {
         /// The number of delay values already produced.
-        public private(set) var retries = 0
+        private(set) var retries = 0
 
         /// The retry policy.
-        public let policy: RetryPolicy
+        let policy: RetryPolicy
 
         /// The time after which this iterator stops producing delays.
-        public let deadline: DispatchTime?
+        let deadline: DispatchTime?
 
         private var randomNumberGenerator: any RandomNumberGenerator
 
@@ -116,7 +116,7 @@ public struct RetryPolicy: Hashable, Sendable, Sequence {
         }
 
         /// Returns the next delay, or `nil` when a limit is reached.
-        public mutating func next() -> TimeInterval? {
+        mutating func next() -> TimeInterval? {
             guard policy.maximumRetries.map({ retries < $0 }) ?? true else {
                 return nil
             }
@@ -145,7 +145,7 @@ public struct RetryPolicy: Hashable, Sendable, Sequence {
     }
 
     /// Returns a new, independent use of this retry policy.
-    public func makeIterator() -> Retrier {
+    func makeIterator() -> Retrier {
         Retrier(
             policy: self,
             deadline: timeout.map { timeout in
