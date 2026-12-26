@@ -312,14 +312,14 @@ and the other built-in backends send it to the model as "label: description".
 Each case of `Question` and `Answer` holds a structure,
 such as `BinaryQuestion` or `Binary`,
 and later versions can add cases.
-With Swift 6.4 or later,
+With Swift 6.2.3 or later,
 the compiler reports a `switch` over either enum in your package
 that has no fallback case:
 as an error in the Swift 6 language mode,
 and as a warning in the Swift 5 language mode.
 Add an `@unknown default` case rather than `default`,
 so that the compiler still warns about a known case that the `switch` leaves out.
-An earlier compiler doesn't report it,
+A compiler before Swift 6.2.3 doesn't report it,
 but a later case would then break the build of your package:
 
 ```swift
@@ -1516,7 +1516,7 @@ Calls compile unchanged, but these uses change:
   `DecisionState.Attachment.Kind`, `DecisionState.Attachment.Source`,
   `DecisionState.Attachment.ImageEncodingError`,
   `GeminiDecisionModel.MediaResolution`, and `RetryPolicy.Strategy`.
-  With Swift 6.4 or later, a `switch` over one of them in your package
+  With Swift 6.2.3 or later, a `switch` over one of them in your package
   that has no fallback case is an error in the Swift 6 language mode
   and a warning in the Swift 5 language mode.
   Add an `@unknown default` case rather than `default`,
@@ -1561,6 +1561,9 @@ and removes the error type that duplicated a kind:
   `DecisionError(response:body:)`,
   which takes an `HTTPResponse` and the body as `Data`.
   It maps the status code to a kind in the same way.
+  A file that creates an `HTTPResponse` needs `import HTTPTypes`,
+  and its target needs the `HTTPTypes` product
+  of [swift-http-types](https://github.com/apple/swift-http-types).
 - `catch let error as SystemOneDecisionModel.ConfigurationError`
   around the `SystemOneDecisionModel` initializer becomes
   `catch let error as DecisionError where error.kind == .unsupportedOption`.
@@ -1650,6 +1653,11 @@ A client protocol whose requirement the declaration meets
 can also stop compiling,
 because a default argument doesn't create a declaration without the parameter.
 The package does not keep such references and conformances working across minor versions.
+
+A minor release in version 1.x can raise the required version of coreai-kit.
+`CoreAIDecisionModel` has public properties of the types `ModelStore` and `EngineVariant`,
+which come from that 0.x package,
+so a new minor release of coreai-kit can change them.
 
 Use an overload only for a parameter of a different type,
 such as `[String]` and `ScoreLevel` levels,

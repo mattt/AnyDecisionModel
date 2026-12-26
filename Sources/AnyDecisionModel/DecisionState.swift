@@ -12,7 +12,7 @@ import Foundation
 ///
 /// More kinds of state can be added.
 /// In a package that depends on this package,
-/// a compiler that has the `nonexhaustive` attribute (Swift 6.4 or later)
+/// a compiler that has the `nonexhaustive` attribute (Swift 6.2.3 or later)
 /// reports a `switch` over a state that has no fallback case:
 /// as an error in the Swift 6 language mode,
 /// and as a warning in the Swift 5 language mode.

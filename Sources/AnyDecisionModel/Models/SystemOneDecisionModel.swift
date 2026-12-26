@@ -51,7 +51,10 @@ import Foundation
 /// The model does not read ``DecisionOptions/cacheKey`` or ``DecisionOptions/userID``.
 ///
 /// An API key is sent only in the `Authorization` header
-/// and is never included in descriptions or errors.
+/// and is never included in the model's description.
+/// For a response with an error status,
+/// the transport replaces the key in the error's body and message,
+/// and the values of credential headers, such as `Authorization`, in the error's response.
 ///
 /// By default, the model sends text and JSON states only,
 /// and a state with attachments is rejected before any request is sent.
