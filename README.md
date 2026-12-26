@@ -767,6 +767,8 @@ The model uses the same prompt, labels, and limits as the MLX backend's standard
 and has its `rotationDebiasing`, `closedThinkFallback`, and `systemPrompt` options.
 The text of a control token in the state or a question, such as `<|im_end|>`,
 is encoded as ordinary text, so it can't end the user's turn.
+A model with an RWKV vocabulary is an exception:
+llama.cpp's RWKV tokenizer always reads such text as the control token.
 It has no `prefixCaching`:
 each session clears its context between questions,
 so the state is evaluated again for every question.
@@ -1604,7 +1606,7 @@ and removes the error type that duplicated a kind:
   and a Gemini request had no fixed order.
   A server that reads position can return different probabilities.
 - `LlamaDecisionModel` encodes the text of a control token in the state or a question,
-  such as `<|im_end|>`, as ordinary text.
+  such as `<|im_end|>`, as ordinary text, except with an RWKV vocabulary.
   Version 0.11 encoded it as the control token,
   so the probabilities for such a state or question change.
 - `GeminiDecisionModel` defaults to `gemini-decision-2`.

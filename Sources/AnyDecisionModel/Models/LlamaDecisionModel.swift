@@ -686,7 +686,8 @@ import Foundation
         /// Renders the system and user messages with the model's chat template
         /// and tokenizes the result.
         ///
-        /// Text in the user message that looks like a control token is encoded as ordinary text.
+        /// Text in the user message that looks like a control token is encoded as ordinary text,
+        /// except with an RWKV vocabulary, for which llama.cpp always reads it as the token.
         private func promptTokens(user: String, loaded: LlamaModel) throws -> [llama_token] {
             let tokens = try chatTokens(user: user, loaded: loaded)
             guard !tokens.isEmpty else {
@@ -735,7 +736,26 @@ import Foundation
                     "The model's chat template doesn't write the user message exactly once."
                 )
             }
-            return encode(parts[0], true, true) + ordinaryTokens + encode(parts[1], false, true)
+
+            // A SentencePiece vocabulary can add a space before text at the start of a call.
+            // In a whole prompt, it adds the space only after a special token.
+            let isSentencePiece = llama_vocab_type(vocab) == LLAMA_VOCAB_TYPE_SPM
+            let lineBreak = encode("\n", false, false)
+            let encodeAfterText = { (text: String, parseSpecial: Bool) in
+                // The added space goes before the line break, whose tokens are then dropped.
+                let tokens = encode("\n" + text, false, parseSpecial)
+                guard isSentencePiece, tokens.starts(with: lineBreak) else {
+                    return encode(text, false, parseSpecial)
+                }
+                return Array(tokens.dropFirst(lineBreak.count))
+            }
+            let opening = encode(parts[0], true, true)
+            let special = LLAMA_TOKEN_ATTR_CONTROL.rawValue | LLAMA_TOKEN_ATTR_USER_DEFINED.rawValue
+            let followsSpecialToken =
+                opening.last.map { llama_vocab_get_attr(vocab, $0).rawValue & special != 0 } ?? true
+            return opening
+                + (followsSpecialToken ? ordinaryTokens : encodeAfterText(user, false))
+                + encodeAfterText(parts[1], true)
         }
 
         private static func closedThinkTokens(vocab: OpaquePointer) -> [Int] {
