@@ -169,14 +169,14 @@ struct DecisionStateTests {
     // MARK: - Prompt text
 
     @Test func promptTextIsUnchangedForTextAndJSON() throws {
-        #expect(try DecisionState.text("hello").textOrJSONValue().promptText == "hello")
-        #expect(try DecisionState.json(["b": 1, "a": 2]).textOrJSONValue().promptText == #"{"a":2,"b":1}"#)
+        #expect(try DecisionState.text("hello").textOrJSONValue().encodedPromptText() == "hello")
+        #expect(try DecisionState.json(["b": 1, "a": 2]).textOrJSONValue().encodedPromptText() == #"{"a":2,"b":1}"#)
         #expect(try DecisionState.json(["$json": 1]).textOrJSONValue() == .object(["$json": 1]))
     }
 
     @Test func textOnlySegmentsReadAsJoinedText() throws {
         let state = DecisionState.segments([.text("first"), .text("second")])
-        #expect(try state.textOrJSONValue().promptText == "first\nsecond")
+        #expect(try state.textOrJSONValue().encodedPromptText() == "first\nsecond")
         #expect(state.attachments.isEmpty)
     }
 

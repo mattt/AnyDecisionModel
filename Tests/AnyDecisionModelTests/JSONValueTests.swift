@@ -71,9 +71,9 @@ struct JSONValueTests {
         #expect(try JSONDecoder().decode(JSONValue.self, from: data) == .int(value))
     }
 
-    @Test func integersAbove2To53AreExactInPromptText() {
+    @Test func integersAbove2To53AreExactInPromptText() throws {
         let value: JSONValue = ["id": .int((1 << 53) + 1)]
-        #expect(value.promptText == #"{"id":9007199254740993}"#)
+        #expect(try value.encodedPromptText() == #"{"id":9007199254740993}"#)
         #expect(PythonJSON.encode(value) == #"{"id": 9007199254740993}"#)
         #expect(JointSchemaEncoding.render(value) == #"{"id":9007199254740993}"#)
     }

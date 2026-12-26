@@ -831,6 +831,22 @@ struct GeminiDecisionModelTests {
         #expect(host.recorded.isEmpty)
     }
 
+    @Test(arguments: [Double.nan, .infinity, -.infinity])
+    func rejectsJSONStateThatIsNotFinite(number: Double) async throws {
+        let host = StubURLProtocol.Host()
+        let state = DecisionState.json(["temperature": .double(number), "ticket": "Checkout is down"])
+        let session = DecisionSession(model: makeModel(host), state: state)
+        let expected = DecisionError.unsupportedState(
+            "The JSON state has NaN or an infinity, which JSON can't represent. "
+                + "Replace the number with null or a string, or leave it out."
+        )
+        await expectDecisionError(expected) {
+            _ = try await session.probability(of: "Is this urgent?")
+        }
+        expectDecisionError(expected) { try GeminiInput(state) }
+        #expect(host.recorded.isEmpty)
+    }
+
     @Test func sessionChecksQuestionCountBeforeGeminiState() async throws {
         // A session checks capabilities before the executor's state checks,
         // so the count error comes first, unlike a direct executor call.
