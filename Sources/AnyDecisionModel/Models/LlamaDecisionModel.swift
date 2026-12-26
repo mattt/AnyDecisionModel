@@ -94,6 +94,8 @@ import Foundation
     /// The prompt uses the chat template embedded in the GGUF file,
     /// applied by `llama_chat_apply_template`,
     /// which supports a predefined list of templates rather than full Jinja.
+    /// A decision with a file that has no template throws an error
+    /// with the kind ``DecisionError/Kind/modelUnavailable``.
     ///
     /// Sessions share loaded weights.
     /// Each session keeps its own llama.cpp context
@@ -761,7 +763,15 @@ import Foundation
                 cMessages.append(llama_chat_message(role: cRoles[i], content: cContents[i]))
             }
 
-            let template = llama_model_chat_template(model, nil)
+            // llama.cpp applies ChatML in place of a null template,
+            // which is the wrong prompt for a model that wasn't trained on it.
+            guard let template = llama_model_chat_template(model, nil) else {
+                throw DecisionError.modelUnavailable(
+                    "The GGUF file has no chat template. "
+                        + "Use a file with a `tokenizer.chat_template` value, "
+                        + "such as a conversion of an instruction-tuned model."
+                )
+            }
 
             let requiredSize = llama_chat_apply_template(
                 template,
@@ -773,7 +783,7 @@ import Foundation
             )
             guard requiredSize > 0 else {
                 throw DecisionError.modelUnavailable(
-                    "The model's chat template is missing or unsupported by llama.cpp."
+                    "The model's chat template is not supported by llama.cpp."
                 )
             }
 
@@ -788,7 +798,7 @@ import Foundation
             )
             guard result > 0 else {
                 throw DecisionError.modelUnavailable(
-                    "The model's chat template is missing or unsupported by llama.cpp."
+                    "The model's chat template is not supported by llama.cpp."
                 )
             }
 

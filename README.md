@@ -763,6 +763,8 @@ Pass the path of a GGUF file with `modelPath:`.
 The prompt uses the chat template embedded in the GGUF file,
 applied by `llama_chat_apply_template`,
 which supports a predefined list of templates rather than full Jinja.
+A decision with a file that has no template throws `DecisionError.modelUnavailable`,
+because the package doesn't guess the prompt format.
 The model uses the same prompt, labels, and limits as the MLX backend's standard format,
 and has its `rotationDebiasing`, `closedThinkFallback`, and `systemPrompt` options.
 It has no `prefixCaching`:
@@ -1604,6 +1606,12 @@ and removes the error type that duplicated a kind:
 - The `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases,
   and the package needs swift-huggingface 1.0 or later,
   as [Installation](#installation) describes.
+- `LlamaDecisionModel` throws `DecisionError.modelUnavailable`
+  for a GGUF file that has no chat template.
+  Version 0.11 used the ChatML format for such a file.
+  If the model was trained on ChatML,
+  add the template to the file's `tokenizer.chat_template` value,
+  for example with llama.cpp's `gguf_new_metadata.py --chat-template`.
 
 ## Development
 
