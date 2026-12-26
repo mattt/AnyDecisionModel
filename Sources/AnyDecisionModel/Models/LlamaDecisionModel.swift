@@ -685,18 +685,10 @@ import Foundation
 
         /// Renders the system and user messages with the model's chat template
         /// and tokenizes the result.
+        ///
+        /// Text in the user message that looks like a control token is encoded as ordinary text.
         private func promptTokens(user: String, loaded: LlamaModel) throws -> [llama_token] {
-            let rendered = try Self.renderPrompt(
-                system: model.systemPrompt,
-                user: user,
-                model: loaded.pointer
-            )
-            let tokens = Self.tokenize(
-                vocab: loaded.vocab,
-                text: rendered,
-                addSpecial: true,
-                parseSpecial: true
-            )
+            let tokens = try chatTokens(user: user, loaded: loaded)
             guard !tokens.isEmpty else {
                 throw DecisionError.modelUnavailable("Failed to tokenize the prompt.")
             }
@@ -709,6 +701,41 @@ import Foundation
                     ids.compactMap { Self.tokenText(vocab: vocab, token: llama_token($0)) }.joined()
                 }
             ).map { llama_token($0) }
+        }
+
+        /// Returns the tokens of the rendered chat, with control tokens only from the template
+        /// and the system prompt.
+        private func chatTokens(user: String, loaded: LlamaModel) throws -> [llama_token] {
+            let vocab = loaded.vocab
+            let encode = { (text: String, addSpecial: Bool, parseSpecial: Bool) in
+                Self.tokenize(vocab: vocab, text: text, addSpecial: addSpecial, parseSpecial: parseSpecial)
+            }
+            let ordinaryTokens = encode(user, false, false)
+            guard ordinaryTokens != encode(user, false, true) else {
+                // The user message has no text of a control token, so the whole prompt is encoded at once.
+                let rendered = try Self.renderPrompt(
+                    system: model.systemPrompt,
+                    user: user,
+                    model: loaded.pointer
+                )
+                return encode(rendered, true, true)
+            }
+
+            // Encode the template around the user message separately from the message.
+            // Text on each side of a join can't merge into one token,
+            // so this path is only for messages that need it.
+            let placeholder = UUID().uuidString
+            let parts = try Self.renderPrompt(
+                system: model.systemPrompt,
+                user: placeholder,
+                model: loaded.pointer
+            ).components(separatedBy: placeholder)
+            guard parts.count == 2 else {
+                throw DecisionError.modelUnavailable(
+                    "The model's chat template doesn't write the user message exactly once."
+                )
+            }
+            return encode(parts[0], true, true) + ordinaryTokens + encode(parts[1], false, true)
         }
 
         private static func closedThinkTokens(vocab: OpaquePointer) -> [Int] {
