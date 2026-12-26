@@ -687,18 +687,11 @@ import Foundation
 
         /// Renders the system and user messages with the model's chat template
         /// and tokenizes the result.
+        ///
+        /// Text in the user message that looks like a control token is encoded as ordinary text,
+        /// except with an RWKV vocabulary, for which llama.cpp always reads it as the token.
         private func promptTokens(user: String, loaded: LlamaModel) throws -> [llama_token] {
-            let rendered = try Self.renderPrompt(
-                system: model.systemPrompt,
-                user: user,
-                model: loaded.pointer
-            )
-            let tokens = Self.tokenize(
-                vocab: loaded.vocab,
-                text: rendered,
-                addSpecial: true,
-                parseSpecial: true
-            )
+            let tokens = try chatTokens(user: user, loaded: loaded)
             guard !tokens.isEmpty else {
                 throw DecisionError.modelUnavailable("Failed to tokenize the prompt.")
             }
@@ -711,6 +704,60 @@ import Foundation
                     ids.compactMap { Self.tokenText(vocab: vocab, token: llama_token($0)) }.joined()
                 }
             ).map { llama_token($0) }
+        }
+
+        /// Returns the tokens of the rendered chat, with control tokens only from the template
+        /// and the system prompt.
+        private func chatTokens(user: String, loaded: LlamaModel) throws -> [llama_token] {
+            let vocab = loaded.vocab
+            let encode = { (text: String, addSpecial: Bool, parseSpecial: Bool) in
+                Self.tokenize(vocab: vocab, text: text, addSpecial: addSpecial, parseSpecial: parseSpecial)
+            }
+            let ordinaryTokens = encode(user, false, false)
+            guard ordinaryTokens != encode(user, false, true) else {
+                // The user message has no text of a control token, so the whole prompt is encoded at once.
+                let rendered = try Self.renderPrompt(
+                    system: model.systemPrompt,
+                    user: user,
+                    model: loaded.pointer
+                )
+                return encode(rendered, true, true)
+            }
+
+            // Encode the template around the user message separately from the message.
+            // Text on each side of a join can't merge into one token,
+            // so this path is only for messages that need it.
+            let placeholder = UUID().uuidString
+            let parts = try Self.renderPrompt(
+                system: model.systemPrompt,
+                user: placeholder,
+                model: loaded.pointer
+            ).components(separatedBy: placeholder)
+            guard parts.count == 2 else {
+                throw DecisionError.modelUnavailable(
+                    "The model's chat template doesn't write the user message exactly once."
+                )
+            }
+
+            // A SentencePiece vocabulary can add a space before text at the start of a call.
+            // In a whole prompt, it adds the space only after a special token.
+            let isSentencePiece = llama_vocab_type(vocab) == LLAMA_VOCAB_TYPE_SPM
+            let lineBreak = encode("\n", false, false)
+            let encodeAfterText = { (text: String, parseSpecial: Bool) in
+                // The added space goes before the line break, whose tokens are then dropped.
+                let tokens = encode("\n" + text, false, parseSpecial)
+                guard isSentencePiece, tokens.starts(with: lineBreak) else {
+                    return encode(text, false, parseSpecial)
+                }
+                return Array(tokens.dropFirst(lineBreak.count))
+            }
+            let opening = encode(parts[0], true, true)
+            let special = LLAMA_TOKEN_ATTR_CONTROL.rawValue | LLAMA_TOKEN_ATTR_USER_DEFINED.rawValue
+            let followsSpecialToken =
+                opening.last.map { llama_vocab_get_attr(vocab, $0).rawValue & special != 0 } ?? true
+            return opening
+                + (followsSpecialToken ? ordinaryTokens : encodeAfterText(user, false))
+                + encodeAfterText(parts[1], true)
         }
 
         private static func closedThinkTokens(vocab: OpaquePointer) -> [Int] {

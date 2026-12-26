@@ -770,6 +770,10 @@ A decision with a file that has no template throws `DecisionError.modelUnavailab
 because the package doesn't guess the prompt format.
 The model uses the same prompt, labels, and limits as the MLX backend's standard format,
 and has its `rotationDebiasing`, `closedThinkFallback`, and `systemPrompt` options.
+The text of a control token in the state or a question, such as `<|im_end|>`,
+is encoded as ordinary text, so it can't end the user's turn.
+A model with an RWKV vocabulary is an exception:
+llama.cpp's RWKV tokenizer always reads such text as the control token.
 It has no `prefixCaching`:
 each session clears its context between questions,
 so the state is evaluated again for every question.
@@ -1399,6 +1403,11 @@ A low value means that the model wanted to reply with something else.
 - Calibration was fitted on two tasks.
   Whether it transfers to other tasks is untested.
 - Do not rely on typed output alone to resist injected instructions.
+- The MLX backend's standard format and the Core AI backend
+  encode the text of a control token in the state or a question, such as `<|im_end|>`,
+  as the control token itself,
+  so a state from an untrusted source can end the user's turn and start another.
+  Remove such text before you create the state.
 - Inference is not optimized beyond prefix caching and the MLX backend's batches of prompts.
 
 ## Migrating from version 0.11
@@ -1620,6 +1629,10 @@ and Gemini's error said that the input was empty.
   so options were in name order and question `"10"` came before `"2"`,
   and a Gemini request had no fixed order.
   A server that reads position can return different probabilities.
+- `LlamaDecisionModel` encodes the text of a control token in the state or a question,
+  such as `<|im_end|>`, as ordinary text, except with an RWKV vocabulary.
+  Version 0.11 encoded it as the control token,
+  so the probabilities for such a state or question change.
 - `GeminiDecisionModel` defaults to `gemini-decision-2`.
   Pass `modelID: "gemini-decision-1"` to keep the earlier model,
   and see [Gemini](#gemini) before you switch.
