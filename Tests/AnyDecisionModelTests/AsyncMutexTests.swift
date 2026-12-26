@@ -22,10 +22,7 @@ struct AsyncMutexTests {
     }
 
     private func waitForQueue(_ mutex: AsyncMutex, count: Int) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await mutex.waitingCount != count, ContinuousClock.now < deadline {
-            await Task.yield()
-        }
+        _ = try await poll { await mutex.waitingCount == count }
         #expect(await mutex.waitingCount == count)
     }
 
@@ -40,12 +37,6 @@ struct AsyncMutexTests {
             }
         }
         await entered.wait()
-        // Release the holder even if cancellation is broken, so the test can report failure.
-        let watchdog = Task {
-            try await Task.sleep(for: .seconds(5))
-            await release.open()
-        }
-        defer { watchdog.cancel() }
 
         let canceled = Task {
             try await mutex.withLock { _ = Issue.record("A canceled waiter entered the lock.") }
@@ -54,8 +45,7 @@ struct AsyncMutexTests {
         let next = Task { try await mutex.withLock { 42 } }
         try await waitForQueue(mutex, count: 2)
 
-        canceled.cancel()
-        await #expect(throws: CancellationError.self) { try await canceled.value }
+        await #expect(throws: CancellationError.self) { try await canceled.valueAfterCancellation() }
         #expect(await !release.isOpen)
         #expect(await mutex.waitingCount == 1)
 
