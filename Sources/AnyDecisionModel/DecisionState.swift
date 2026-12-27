@@ -12,7 +12,7 @@ import Foundation
 ///
 /// More kinds of state can be added.
 /// In a package that depends on this package,
-/// a compiler that has the `nonexhaustive` attribute (Swift 6.4 or later)
+/// a compiler that has the `nonexhaustive` attribute (Swift 6.2.3 or later)
 /// reports a `switch` over a state that has no fallback case:
 /// as an error in the Swift 6 language mode,
 /// and as a warning in the Swift 5 language mode.
@@ -74,6 +74,24 @@ public enum DecisionState: Hashable, Sendable {
                 )
             }
             return .string(Segment.joinedText(segments))
+        }
+    }
+
+    /// Returns the state as text, for the standard local prompt and Gemini.
+    ///
+    /// - Throws: ``DecisionError/unsupportedState(_:)``
+    ///   if the state has attachments,
+    ///   or if a JSON state has NaN or an infinity anywhere.
+    func promptText() throws -> String {
+        let value = try textOrJSONValue()
+        do {
+            return try value.encodedPromptText()
+        } catch {
+            // JSON encoding fails only for a number that isn't finite.
+            throw DecisionError.unsupportedState(
+                "The JSON state has NaN or an infinity, which JSON can't represent. "
+                    + "Replace the number with null or a string, or leave it out."
+            )
         }
     }
 

@@ -17,7 +17,10 @@ import Foundation
 ///
 /// By default, the API key comes from the `GEMINI_API_KEY` environment variable.
 /// The key is sent only in the `x-goog-api-key` header
-/// and is never included in descriptions or errors.
+/// and is never included in the model's description.
+/// For a response with an error status,
+/// the transport replaces the key in the error's body and message,
+/// and the values of credential headers, such as `X-Goog-Api-Key`, in the error's response.
 ///
 /// ```swift
 /// let model = GeminiDecisionModel()
@@ -224,11 +227,12 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     /// Only the server checks the context window and the sizes of files at URLs.
     ///
     /// - Throws: ``DecisionError/unsupportedState(_:)``
-    ///   for empty input, empty inline data, an unsupported MIME type,
+    ///   for empty input, a JSON state with NaN or an infinity,
+    ///   empty inline data, an unsupported MIME type,
     ///   a URL that isn't HTTPS, or inline data over the size limits.
     static func check(_ state: DecisionState) throws {
         if state.attachments.isEmpty,
-            try state.textOrJSONValue().promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            try state.promptText().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             throw DecisionError.unsupportedState("Gemini does not accept empty input.")
         }
@@ -631,7 +635,7 @@ enum GeminiInput: Encodable, Equatable {
     /// that `options` sets for its kind, if any.
     init(_ state: DecisionState, options: GeminiDecisionModel.CustomOptions = .init()) throws {
         guard case .segments(let segments) = state, !state.attachments.isEmpty else {
-            self = .text(try state.textOrJSONValue().promptText)
+            self = .text(try state.promptText())
             return
         }
         self = .blocks(

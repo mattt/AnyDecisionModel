@@ -152,7 +152,7 @@ import Foundation
 
         /// Whether the engine for this model is loaded.
         public var isLoaded: Bool {
-            DeciderCache.shared.isLoaded(cacheKey)
+            deciderCache.isLoaded(cacheKey)
         }
 
         /// Removes this model's engine from the shared cache.
@@ -160,12 +160,12 @@ import Foundation
         /// Requests in progress keep the engine until they finish.
         /// A session's next request loads the engine again.
         public func removeFromCache() {
-            DeciderCache.shared.remove(cacheKey)
+            deciderCache.remove(cacheKey)
         }
 
         /// Removes all Core AI decision models from the shared cache.
         public static func removeAllFromCache() {
-            DeciderCache.shared.removeAll()
+            deciderCache.removeAll()
         }
 
         var cacheKey: String {
@@ -187,7 +187,7 @@ import Foundation
             let store = store
             let configuration = decisionsConfiguration
             do {
-                return try await DeciderCache.shared.decider(for: cacheKey) {
+                return try await deciderCache.value(for: cacheKey) {
                     if let bundle {
                         return try await TypedDecisions(bundleAt: bundle, configuration: configuration)
                     }
@@ -452,55 +452,7 @@ import Foundation
     /// so sessions can share it without another lock.
     /// Sessions with different states rewind the engine to their common prefix when they alternate.
     @available(macOS 27, iOS 27, *)
-    private final class DeciderCache: Sendable {
-        static let shared = DeciderCache()
-
-        private let entries = Locked<[String: Task<TypedDecisions, Error>]>([:])
-        private let loaded = Locked<Set<String>>([])
-
-        func decider(
-            for key: String,
-            loader: @escaping @Sendable () async throws -> TypedDecisions
-        ) async throws -> TypedDecisions {
-            let task = entries.withLock { entries in
-                if let task = entries[key] {
-                    return task
-                }
-                let task = Task { try await loader() }
-                entries[key] = task
-                return task
-            }
-
-            do {
-                // Waiting callers do not cancel the shared load.
-                let decider = try await task.value
-                _ = loaded.withLock { $0.insert(key) }
-                try Task.checkCancellation()
-                return decider
-            } catch {
-                if !(error is CancellationError) || task.isCancelled {
-                    entries.withLock { entries in
-                        if entries[key] == task { entries[key] = nil }
-                    }
-                }
-                throw error
-            }
-        }
-
-        func isLoaded(_ key: String) -> Bool {
-            loaded.withLock { $0.contains(key) }
-        }
-
-        func remove(_ key: String) {
-            entries.withLock { $0[key] = nil }
-            _ = loaded.withLock { $0.remove(key) }
-        }
-
-        func removeAll() {
-            entries.withLock { $0.removeAll() }
-            loaded.withLock { $0.removeAll() }
-        }
-    }
+    private let deciderCache = ModelCache<TypedDecisions>()
 
     // MARK: - Executor
 

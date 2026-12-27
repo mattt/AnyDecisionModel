@@ -10,6 +10,11 @@ import Testing
 
 @Suite("RetryPolicy")
 struct RetryPolicyTests {
+    /// Returns every delay that a policy produces for one request.
+    private func delays(_ policy: RetryPolicy) -> [TimeInterval] {
+        Array(IteratorSequence(policy.makeIterator()))
+    }
+
     @Test func constantBackoffStrategy() {
         let policy = RetryPolicy(
             strategy: .constant(duration: 1, jitter: 0),
@@ -18,7 +23,7 @@ struct RetryPolicyTests {
             maximumRetries: 5
         )
 
-        #expect(Array(policy) == [1, 1, 1, 1, 1])
+        #expect(delays(policy) == [1, 1, 1, 1, 1])
     }
 
     @Test func exponentialBackoffStrategy() {
@@ -29,11 +34,11 @@ struct RetryPolicyTests {
             maximumRetries: 7
         )
 
-        #expect(Array(policy) == [1, 2, 4, 8, 16, 30, 30])
+        #expect(delays(policy) == [1, 2, 4, 8, 16, 30, 30])
     }
 
     @Test func defaultPolicyKeepsJevBehavior() {
-        #expect(Array(RetryPolicy.default) == [0.5, 1, 2, 4, 8])
+        #expect(delays(RetryPolicy.default) == [0.5, 1, 2, 4, 8])
         #expect(RetryPolicy.default.timeout == nil)
         #expect(RetryPolicy.default.maximumInterval == 30)
         #expect(RetryPolicy.default.retryableStatusCodes == [429, 503, 529])
@@ -111,7 +116,7 @@ struct RetryPolicyTests {
             maximumRetries: 1
         )
 
-        #expect(Array(policy) == [31])
+        #expect(delays(policy) == [31])
     }
 
     @Test func nilMaximumRetriesDoesNotLimitSequence() {
@@ -128,8 +133,8 @@ struct RetryPolicyTests {
     }
 
     @Test func zeroRetriesProducesEmptySequence() {
-        #expect(Array(RetryPolicy(maximumRetries: 0)).isEmpty)
-        #expect(Array(RetryPolicy.never).isEmpty)
+        #expect(delays(RetryPolicy(maximumRetries: 0)).isEmpty)
+        #expect(delays(RetryPolicy.never).isEmpty)
     }
 
     @Test func iteratorsAreIndependent() {
@@ -173,7 +178,7 @@ struct RetryPolicyTests {
             maximumRetries: 1
         )
 
-        #expect(Array(policy) == [0])
+        #expect(delays(policy) == [0])
     }
 
     @Test func exponentialGrowthContinuesBeyondThirtyTwoRetries() {
@@ -183,7 +188,7 @@ struct RetryPolicyTests {
             maximumInterval: 3_600,
             maximumRetries: 101
         )
-        let delays = Array(policy)
+        let delays = self.delays(policy)
 
         #expect(delays[33] == delays[32] * 2)
         #expect(delays[41] == 1e-9 * pow(2, 41))

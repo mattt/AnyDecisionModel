@@ -544,17 +544,17 @@ struct SystemOneJevTests {
 
     @Test func cancellationPropagates() async throws {
         let host = StubURLProtocol.Host()
-        host.enqueue(json: okResponse, delay: 5)
+        host.enqueue(json: okResponse, delay: 120)
         let session = DecisionSession(model: makeModel(host), state: "state")
 
         let task = Task { try await session.probability(of: "Question?") }
-        // The stub delays its response for 5 seconds,
+        defer { task.cancel() }
+        // The stub delays its response for two minutes,
         // so the request is still in flight when the test cancels it.
         try await host.waitForRequests()
-        task.cancel()
         // The URL session reports a request that is cancelled in flight with its own error.
         await #expect {
-            _ = try await task.value
+            _ = try await task.valueAfterCancellation()
         } throws: { error in
             (error as? URLError)?.code == .cancelled
         }
@@ -562,10 +562,10 @@ struct SystemOneJevTests {
 
     @Test func cancellationStopsRetryBackoff() async throws {
         let host = StubURLProtocol.Host()
-        host.enqueue(json: "{}", statusCode: 429, headers: ["Retry-After": "10"])
+        host.enqueue(json: "{}", statusCode: 429, headers: ["Retry-After": "3600"])
         let policy = RetryPolicy(
-            strategy: .constant(duration: 10),
-            maximumInterval: 10,
+            strategy: .constant(duration: 3_600),
+            maximumInterval: 3_600,
             maximumRetries: 3
         )
         let model = makeModel(host, retryPolicy: policy)
@@ -574,13 +574,12 @@ struct SystemOneJevTests {
         let task = Task { try await session.probability(of: "Question?") }
         try await host.waitForRequests()
         // The stub answers the first request at once with a 429,
-        // so after this short pause the model is usually in its 10-second backoff.
+        // so after this short pause the model is usually in its one-hour backoff.
         // If the runner is slow and the request is still in flight,
         // cancellation stops it there, and the test still passes.
         try await Task.sleep(for: .milliseconds(100))
-        task.cancel()
         await #expect {
-            _ = try await task.value
+            _ = try await task.valueAfterCancellation()
         } throws: { error in
             // A cancelled backoff throws `CancellationError`;
             // a request still in flight throws the URL session's `URLError`.

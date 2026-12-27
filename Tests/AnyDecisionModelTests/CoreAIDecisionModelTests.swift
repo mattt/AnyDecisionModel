@@ -407,6 +407,27 @@ import Testing
         }
 
         @available(macOS 27, iOS 27, *)
+        @Test(arguments: [false, true])
+        func removalDuringLoadLeavesModelUnloaded(removeAll: Bool) async throws {
+            let model = makeModel()
+            model.removeFromCache()
+            let finished = LockedState(false)
+            let load = Task {
+                defer { finished.withLock { $0 = true } }
+                _ = try await model.loadDecider()
+            }
+            // Give the load time to start, and remove the model once while it runs.
+            try await Task.sleep(for: .milliseconds(100))
+            if removeAll { CoreAIDecisionModel.removeAllFromCache() } else { model.removeFromCache() }
+            try #require(!finished.withLock { $0 }, "The load ended before the removal.")
+            try await load.value
+            #expect(!model.isLoaded)
+
+            _ = try await model.loadDecider()
+            #expect(model.isLoaded)
+        }
+
+        @available(macOS 27, iOS 27, *)
         @Test func prewarmHoldsTheWholePrefix() async throws {
             let model = makeModel()
             let prefix = try await model.prefixTokens(for: .text(ticket)).count

@@ -312,14 +312,14 @@ and the other built-in backends send it to the model as "label: description".
 Each case of `Question` and `Answer` holds a structure,
 such as `BinaryQuestion` or `Binary`,
 and later versions can add cases.
-With Swift 6.4 or later,
+With Swift 6.2.3 or later,
 the compiler reports a `switch` over either enum in your package
 that has no fallback case:
 as an error in the Swift 6 language mode,
 and as a warning in the Swift 5 language mode.
 Add an `@unknown default` case rather than `default`,
 so that the compiler still warns about a known case that the `switch` leaves out.
-An earlier compiler doesn't report it,
+A compiler before Swift 6.2.3 doesn't report it,
 but a later case would then break the build of your package:
 
 ```swift
@@ -470,6 +470,9 @@ then reads the probability of each label as the next token after the prompt.
 Binary questions use "yes" and "no",
 choices use A to Z, and scores use 0 to 9.
 So a choice can have at most 26 options and a score at most 10 levels.
+With this prompt, a JSON state with NaN or an infinity throws `DecisionError.unsupportedState`,
+because JSON can't represent the number.
+Replace it with `null` or a string, or leave it out.
 
 Language models tend to prefer an option because of its position in the list.
 Set `rotationDebiasing: true` to ask each choice question once per rotation of the options
@@ -763,8 +766,14 @@ Pass the path of a GGUF file with `modelPath:`.
 The prompt uses the chat template embedded in the GGUF file,
 applied by `llama_chat_apply_template`,
 which supports a predefined list of templates rather than full Jinja.
+A decision with a file that has no template throws `DecisionError.modelUnavailable`,
+because the package doesn't guess the prompt format.
 The model uses the same prompt, labels, and limits as the MLX backend's standard format,
 and has its `rotationDebiasing`, `closedThinkFallback`, and `systemPrompt` options.
+The text of a control token in the state or a question, such as `<|im_end|>`,
+is encoded as ordinary text, so it can't end the user's turn.
+A model with an RWKV vocabulary is an exception:
+llama.cpp's RWKV tokenizer always reads such text as the control token.
 It has no `prefixCaching`:
 each session clears its context between questions,
 so the state is evaluated again for every question.
@@ -1153,7 +1162,8 @@ and the model checks MIME types against Gemini's documented types,
 which include only PDF for documents.
 Inline data can total at most 100 MB in one request, and each inline PDF can be at most 50 MB.
 The model rejects an empty input, including text with only whitespace,
-and an attachment with no data.
+an attachment with no data,
+and a JSON state with NaN or an infinity.
 Only Gemini checks the context window and the sizes of files at URLs.
 
 Gemini reads images, videos, and PDF documents at a resolution that you can choose.
@@ -1356,6 +1366,11 @@ var model = MLXDecisionModel(modelID: "mlx-community/Qwen3-4B-Instruct-2507-4bit
 model.calibration = Calibration(temperature: 6.5, binaryBias: 1.0)
 ```
 
+The temperature must be finite and greater than 0.
+Decoding a `Calibration` with any other temperature throws a `DecodingError`,
+and creating one or setting its `temperature` stops the process,
+so check a value that your code computes before you use it.
+
 Fit a calibration on data that is separate from the data you evaluate.
 The values above come from one historical fit and are an example,
 not a recommended setting.
@@ -1393,6 +1408,11 @@ A low value means that the model wanted to reply with something else.
 - Calibration was fitted on two tasks.
   Whether it transfers to other tasks is untested.
 - Do not rely on typed output alone to resist injected instructions.
+- The MLX backend's standard format and the Core AI backend
+  encode the text of a control token in the state or a question, such as `<|im_end|>`,
+  as the control token itself,
+  so a state from an untrusted source can end the user's turn and start another.
+  Remove such text before you create the state.
 - Inference is not optimized beyond prefix caching and the MLX backend's batches of prompts.
 
 ## Migrating from version 0.11
@@ -1513,6 +1533,10 @@ Calls compile unchanged, but these uses change:
 - `GeminiDecisionModel` now has its own `CustomOptions` type, in place of `Never`.
   A generic function constrained to `M.CustomOptions == Never` no longer accepts it.
   Remove the constraint if the function doesn't read options.
+- `RetryPolicy` is no longer a `Sequence`,
+  and its `Retrier` iterator and `makeIterator()` are no longer public.
+  If your code reads the delays from a policy,
+  compute them from its `strategy`, `maximumInterval`, and `maximumRetries`.
 
 ### Enumerations
 
@@ -1521,7 +1545,7 @@ Calls compile unchanged, but these uses change:
   `DecisionState.Attachment.Kind`, `DecisionState.Attachment.Source`,
   `DecisionState.Attachment.ImageEncodingError`,
   `GeminiDecisionModel.MediaResolution`, and `RetryPolicy.Strategy`.
-  With Swift 6.4 or later, a `switch` over one of them in your package
+  With Swift 6.2.3 or later, a `switch` over one of them in your package
   that has no fallback case is an error in the Swift 6 language mode
   and a warning in the Swift 5 language mode.
   Add an `@unknown default` case rather than `default`,
@@ -1566,10 +1590,19 @@ and removes the error type that duplicated a kind:
   `DecisionError(response:body:)`,
   which takes an `HTTPResponse` and the body as `Data`.
   It maps the status code to a kind in the same way.
+  A file that creates an `HTTPResponse` needs `import HTTPTypes`,
+  and its target needs the `HTTPTypes` product
+  of [swift-http-types](https://github.com/apple/swift-http-types).
 - `catch let error as SystemOneDecisionModel.ConfigurationError`
   around the `SystemOneDecisionModel` initializer becomes
   `catch let error as DecisionError where error.kind == .unsupportedOption`.
   The message names the key.
+
+Version 1.0 also throws `DecisionError.unsupportedState`
+for a JSON state with NaN or an infinity
+in the package's standard local prompt and in Gemini requests.
+In version 0.11, the standard prompt left the whole state out and the model still answered,
+and Gemini's error said that the input was empty.
 
 ### Backends
 
@@ -1601,9 +1634,17 @@ and removes the error type that duplicated a kind:
   so options were in name order and question `"10"` came before `"2"`,
   and a Gemini request had no fixed order.
   A server that reads position can return different probabilities.
+- `LlamaDecisionModel` encodes the text of a control token in the state or a question,
+  such as `<|im_end|>`, as ordinary text, except with an RWKV vocabulary.
+  Version 0.11 encoded it as the control token,
+  so the probabilities for such a state or question change.
 - `GeminiDecisionModel` defaults to `gemini-decision-2`.
   Pass `modelID: "gemini-decision-1"` to keep the earlier model,
   and see [Gemini](#gemini) before you switch.
+- A `Calibration` temperature must be finite and greater than 0 wherever it is set.
+  Version 0.11 checked only the initializer, and accepted infinity there.
+  Now decoding an invalid temperature throws a `DecodingError`,
+  and assigning one to `temperature` stops the process.
 - `GeminiDecisionModel` retries HTTP 429, 503, and 529 with `RetryPolicy.default`.
   Pass `retryPolicy: .never` if you retry the requests yourself.
 - `LlamaDecisionModel` throws for a null character (U+0000)
@@ -1612,6 +1653,12 @@ and removes the error type that duplicated a kind:
 - The `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases,
   and the package needs swift-huggingface 1.0 or later,
   as [Installation](#installation) describes.
+- `LlamaDecisionModel` throws `DecisionError.modelUnavailable`
+  for a GGUF file that has no chat template.
+  Version 0.11 used the ChatML format for such a file.
+  If the model was trained on ChatML,
+  add the template to the file's `tokenizer.chat_template` value,
+  for example with llama.cpp's `gguf_new_metadata.py --chat-template`.
 
 ## Development
 
@@ -1658,6 +1705,11 @@ A client protocol whose requirement the declaration meets
 can also stop compiling,
 because a default argument doesn't create a declaration without the parameter.
 The package does not keep such references and conformances working across minor versions.
+
+A minor release in version 1.x can raise the required version of coreai-kit.
+`CoreAIDecisionModel` has public properties of the types `ModelStore` and `EngineVariant`,
+which come from that 0.x package,
+so a new minor release of coreai-kit can change them.
 
 Use an overload only for a parameter of a different type,
 such as `[String]` and `ScoreLevel` levels,
