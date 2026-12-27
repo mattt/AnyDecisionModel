@@ -552,6 +552,8 @@ import Foundation
             loaded: LlamaModel,
             context: OpaquePointer
         ) throws -> DecisionSession.Response {
+            try checkNullCharacters(in: questions, about: state)
+
             let vocab = loaded.vocab
             let vocabSize = Int(llama_vocab_n_tokens(vocab))
 
@@ -639,6 +641,33 @@ import Foundation
                     cachedInputTokenCount: 0
                 )
             )
+        }
+
+        /// Checks that no text in the prompt has a null character.
+        ///
+        /// `llama_chat_apply_template` reads C strings,
+        /// so it would leave out the rest of a message after the character.
+        ///
+        /// - Throws: A ``DecisionError`` that names the text to change:
+        ///   the system prompt, the state, or a question.
+        private func checkNullCharacters(in questions: [Question], about state: DecisionState) throws {
+            let reason =
+                "has a null character (U+0000), which ends a prompt early in llama.cpp. "
+                + "Remove or replace the character."
+            guard !model.systemPrompt.utf8.contains(0) else {
+                throw DecisionError.unsupportedOption("The system prompt \(reason)")
+            }
+            // JSON text escapes the character, so only a state that is a string can have it.
+            if case .string(let text) = try state.textOrJSONValue(), text.utf8.contains(0) {
+                throw DecisionError.unsupportedState("The state \(reason)")
+            }
+            for (index, question) in questions.enumerated() {
+                // A direct call to the executor can have more options than labels.
+                let order = Array(TokenScoring.labels(for: question).indices)
+                guard !TokenScoring.questionText(question, optionOrder: order).utf8.contains(0) else {
+                    throw DecisionError.unsupportedQuestion(index: index, reason: "The question \(reason)")
+                }
+            }
         }
 
         private struct Plan: Sendable {

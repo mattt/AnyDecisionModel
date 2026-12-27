@@ -778,6 +778,11 @@ It has no `prefixCaching`:
 each session clears its context between questions,
 so the state is evaluated again for every question.
 It also has no `maximumBatchSize` or `promptFormat`.
+llama.cpp reads each message up to its first null character (U+0000),
+so a null character in a text state, a question, or the system prompt throws a `DecisionError`
+that names the text to change.
+Remove or replace the character, which text from a PDF file or a binary log can have.
+A JSON object or array can have it, because JSON escapes it.
 Pass `gpuLayers: 0` for CPU-only execution,
 and `closedThinkFallback: true` for reasoning models
 whose templates open a thinking block.
@@ -1642,6 +1647,9 @@ and Gemini's error said that the input was empty.
   and assigning one to `temperature` stops the process.
 - `GeminiDecisionModel` retries HTTP 429, 503, and 529 with `RetryPolicy.default`.
   Pass `retryPolicy: .never` if you retry the requests yourself.
+- `LlamaDecisionModel` throws for a null character (U+0000)
+  in a text state, a question, or the system prompt.
+  Version 0.11 left out the rest of the message after the character.
 - The `CoreAI` trait accepts only coreai-kit 0.8.1 and later 0.8 releases,
   and the package needs swift-huggingface 1.0 or later,
   as [Installation](#installation) describes.
