@@ -678,23 +678,23 @@ struct GeminiDecisionModelTests {
         let host = StubURLProtocol.Host()
         host.enqueue(json: "{}", statusCode: 429, headers: ["Retry-After": "0"])
         host.enqueue(json: predicateResponse)
-        // The generated delay is a minute,
-        // and the policy's 60-second limit leaves it unchanged,
-        // so the test finishes quickly
+        // The generated delay is an hour,
+        // and the policy's one-hour limit leaves it unchanged,
+        // so the second request arrives while the test waits
         // only if the zero-second `Retry-After` value replaces it.
         let policy = RetryPolicy(
-            strategy: .constant(duration: 60),
-            maximumInterval: 60,
+            strategy: .constant(duration: 3_600),
+            maximumInterval: 3_600,
             maximumRetries: 1
         )
         let session = DecisionSession(model: makeModel(host, retryPolicy: policy), state: "state")
 
-        let start = ContinuousClock.now
-        let probability = try await session.probability(of: "Question?")
+        let task = Task { try await session.probability(of: "Question?") }
+        defer { task.cancel() }
+        try await host.waitForRequests(count: 2)
 
-        #expect(probability == 0.75)
+        #expect(try await task.value == 0.75)
         #expect(host.recorded.count == 2)
-        #expect(ContinuousClock.now - start < .seconds(30))
     }
 
     @Test func lastRetryableErrorIsThrown() async throws {
@@ -740,11 +740,11 @@ struct GeminiDecisionModelTests {
 
     @Test func cancellationStopsRetryBackoff() async throws {
         let host = StubURLProtocol.Host()
-        host.enqueue(json: "{}", statusCode: 503, headers: ["Retry-After": "10"])
+        host.enqueue(json: "{}", statusCode: 503, headers: ["Retry-After": "3600"])
         host.enqueue(json: predicateResponse)
         let policy = RetryPolicy(
-            strategy: .constant(duration: 10),
-            maximumInterval: 10,
+            strategy: .constant(duration: 3_600),
+            maximumInterval: 3_600,
             maximumRetries: 3
         )
         let session = DecisionSession(model: makeModel(host, retryPolicy: policy), state: "state")
@@ -752,13 +752,12 @@ struct GeminiDecisionModelTests {
         let task = Task { try await session.probability(of: "Question?") }
         try await host.waitForRequests()
         // The stub answers the first request at once with a 503,
-        // so after this short pause the model is usually in its 10-second backoff.
+        // so after this short pause the model is usually in its one-hour backoff.
         // If the runner is slow and the request is still in flight,
         // cancellation stops it there, and the test still passes.
         try await Task.sleep(for: .milliseconds(100))
-        task.cancel()
         await #expect {
-            _ = try await task.value
+            _ = try await task.valueAfterCancellation()
         } throws: { error in
             // A cancelled backoff throws `CancellationError`;
             // a request still in flight throws the URL session's `URLError`.
