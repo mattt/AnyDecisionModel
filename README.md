@@ -478,7 +478,9 @@ also when the delegate of your `URLSession` would.
 The error has the new address in `response?.headerFields[.location]`.
 Set `baseURL` to that address, without the path that the backend adds,
 such as `/v1beta/decisions` for Gemini.
-On Linux, a redirected request goes out without its body.
+After a 301, 302, or 303 redirect, the backends send a `GET` request without the body.
+After a 307 or 308 redirect, the backends send the body again, but only on Apple platforms.
+On Linux, each request also opens its own connection.
 
 ### MLX
 
