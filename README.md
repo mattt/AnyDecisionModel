@@ -110,7 +110,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/mattt/AnyDecisionModel", from: "0.11.0")
+    .package(url: "https://github.com/mattt/AnyDecisionModel", from: "1.0.0")
 ]
 ```
 
@@ -123,7 +123,7 @@ Enable the `MLX`, `CoreAI`, or `Llama` trait for the local backends:
 ```swift
 .package(
     url: "https://github.com/mattt/AnyDecisionModel",
-    from: "0.11.0",
+    from: "1.0.0",
     traits: ["MLX", "CoreAI", "Llama"]
 )
 ```
@@ -1536,7 +1536,7 @@ Calls compile unchanged, but these uses change:
 - `RetryPolicy` is no longer a `Sequence`,
   and its `Retrier` iterator and `makeIterator()` are no longer public.
   If your code reads the delays from a policy,
-  compute them from its `strategy`, `maximumInterval`, and `maximumRetries`.
+  compute them from its `strategy`, `maximumInterval`, `maximumRetries`, and `timeout`.
 
 ### Enumerations
 
