@@ -110,7 +110,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/mattt/AnyDecisionModel", from: "1.0.0")
+    .package(url: "https://github.com/mattt/AnyDecisionModel", from: "1.0.1")
 ]
 ```
 
@@ -123,7 +123,7 @@ Enable the `MLX`, `CoreAI`, or `Llama` trait for the local backends:
 ```swift
 .package(
     url: "https://github.com/mattt/AnyDecisionModel",
-    from: "1.0.0",
+    from: "1.0.1",
     traits: ["MLX", "CoreAI", "Llama"]
 )
 ```
