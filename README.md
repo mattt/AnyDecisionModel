@@ -470,6 +470,16 @@ A command-line tool can instead delete the complete folder
 `~/Library/Caches/<bundle identifier or process name>`,
 as larger answers are in `fsCachedData` and the key is usually in `Cache.db-wal`.
 
+The remote backends follow a redirect only to the same scheme, host, and port,
+and keep the API key when they do.
+For any other redirect, they throw a `DecisionError` of the kind `httpError`
+with the redirect response, and send nothing to the other server,
+also when the delegate of your `URLSession` would.
+The error has the new address in `response?.headerFields[.location]`.
+Set `baseURL` to that address, without the path that the backend adds,
+such as `/v1beta/decisions` for Gemini.
+On Linux, a redirected request goes out without its body.
+
 ### MLX
 
 `MLXDecisionModel` loads models through
