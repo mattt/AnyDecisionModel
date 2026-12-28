@@ -449,6 +449,25 @@ struct URLCacheTests {
             }
         }
 
+        /// A delegate that starts each task when the session creates it.
+        private final class StartingDelegate: NSObject, URLSessionTaskDelegate {
+            func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { task.resume() }
+        }
+
+        @Test func aTaskStartedWhenItsCreatedThrows() async throws {
+            let server = try LoopbackServer()
+            let url = try await server.start()
+            defer { server.stop() }
+            let session = URLSession(configuration: .ephemeral, delegate: StartingDelegate(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+
+            let error = await #expect(throws: DecisionError.self) {
+                _ = try await session.send(.post, url: url, body: Data("{}".utf8))
+            }
+
+            #expect(error?.kind == .invalidRequest)
+        }
+
         @Test func eachRequestCancelledAtARandomMomentEnds() async throws {
             let server = try LoopbackServer()
             let url = try await server.start()

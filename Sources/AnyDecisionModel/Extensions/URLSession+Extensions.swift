@@ -245,6 +245,14 @@ extension URLRequest {
         }
     }
 
+    extension DecisionError {
+        /// The error for a task that the session's delegate started too early.
+        fileprivate static let startedTask = DecisionError(
+            kind: .invalidRequest,
+            message: "Invalid request: The session's delegate must not start a task in `urlSession(_:didCreateTask:)`."
+        )
+    }
+
     extension URLSession {
         /// Sends a request as `data(for:)` does, but stores no response in a URL cache.
         ///
@@ -254,6 +262,14 @@ extension URLRequest {
         /// and then the session stores the response whatever the request says.
         fileprivate func dataWithoutStoring(for request: URLRequest) async throws -> (Data, URLResponse) {
             let task = dataTask(with: request)
+            // The session's delegate can start or cancel a task when the session creates it.
+            // A URL session raises an exception when a task that has started gets a delegate.
+            let state = task.state
+            guard state == .suspended else {
+                let error = task.error
+                task.cancel()
+                throw error ?? (state == .canceling ? URLError.cancelled(request.url) : DecisionError.startedTask)
+            }
             let delegate = TaskDelegate(tasksDelegate: task.delegate)
             task.delegate = delegate
             return try await withTaskCancellationHandler {
