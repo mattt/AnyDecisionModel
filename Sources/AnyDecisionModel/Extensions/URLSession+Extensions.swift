@@ -239,12 +239,15 @@ extension URLRequest {
     ///
     /// A request's own field replaces the one that `session` adds to every request,
     /// so the session's directives are copied to a request that has none.
+    /// A session also adds `no-cache` for one of its cache policies, only to a request without the field.
     fileprivate mutating func forbidStoring(in session: URLSession) {
         let name = "Cache-Control"
         let added = session.configuration.httpAdditionalHeaders?.first {
             ($0.key as? String)?.caseInsensitiveCompare(name) == .orderedSame
         }
-        let present = (value(forHTTPHeaderField: name) ?? added?.value as? String ?? "")
+        let policy = session.configuration.requestCachePolicy
+        let implied = policy == .reloadIgnoringLocalAndRemoteCacheData ? "no-cache" : ""
+        let present = (value(forHTTPHeaderField: name) ?? added?.value as? String ?? implied)
             .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let directives = present.filter { $0.lowercased() != "no-store" } + ["no-store"]
         setValue(directives.joined(separator: ", "), forHTTPHeaderField: name)
@@ -280,6 +283,14 @@ func haveSameOrigin(_ first: URL, _ second: URL) -> Bool {
         }
     }
 
+    extension DecisionError {
+        /// The error for a task that the session's delegate started too early.
+        fileprivate static let startedTask = DecisionError(
+            kind: .invalidRequest,
+            message: "Invalid request: The session's delegate must not start a task in `urlSession(_:didCreateTask:)`."
+        )
+    }
+
     extension URLSession {
         /// Sends a request as `data(for:)` does, but stores no response in a URL cache.
         ///
@@ -289,6 +300,14 @@ func haveSameOrigin(_ first: URL, _ second: URL) -> Bool {
         /// and then the session stores the response whatever the request says.
         fileprivate func dataWithoutStoring(for request: URLRequest) async throws -> (Data, URLResponse) {
             let task = dataTask(with: request)
+            // The session's delegate can start or cancel a task when the session creates it.
+            // A URL session raises an exception when a task that has started gets a delegate.
+            let state = task.state
+            guard state == .suspended else {
+                let error = task.error
+                task.cancel()
+                throw error ?? (state == .canceling ? URLError.cancelled(request.url) : DecisionError.startedTask)
+            }
             let delegate = TaskDelegate(callersDelegate: self.delegate, tasksDelegate: task.delegate)
             task.delegate = delegate
             return try await withTaskCancellationHandler {

@@ -396,6 +396,25 @@ struct URLCacheTests {
             }
         }
 
+        /// A delegate that starts each task when the session creates it.
+        private final class StartingDelegate: NSObject, URLSessionTaskDelegate {
+            func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { task.resume() }
+        }
+
+        @Test func aTaskStartedWhenItsCreatedThrows() async throws {
+            let server = try LoopbackServer()
+            let url = server.url
+            defer { server.stop() }
+            let session = URLSession(configuration: .ephemeral, delegate: StartingDelegate(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+
+            let error = await #expect(throws: DecisionError.self) {
+                _ = try await session.send(.post, url: url, body: Data("{}".utf8))
+            }
+
+            #expect(error?.kind == .invalidRequest)
+        }
+
         @Test func eachRequestCancelledAtARandomMomentEnds() async throws {
             let server = try LoopbackServer()
             let url = server.url
@@ -423,6 +442,24 @@ struct URLCacheTests {
             }
 
             #expect(unexpected.withLock { $0 }.isEmpty)
+        }
+
+        /// A URL session adds `no-cache` for this policy only to a request without a `Cache-Control` field.
+        @Test(arguments: [(nil, "no-cache, no-store"), ("max-age=60", "max-age=60, no-store")], [true, false])
+        func aRequestKeepsTheSessionsCachePolicy(field: (value: String?, sent: String), inSession: Bool) async throws {
+            let server = try LoopbackServer()
+            let url = server.url
+            defer { server.stop() }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            if inSession { configuration.httpAdditionalHeaders = field.value.map { ["Cache-Control": $0] } }
+            let headers = inSession ? nil : field.value.map { ["Cache-Control": $0] }
+
+            _ = try await URLSession(configuration: configuration)
+                .send(.post, url: url, headers: headers ?? [:], body: Data("{}".utf8))
+
+            let lines = try #require(server.requests.first).lowercased().components(separatedBy: "\r\n")
+            #expect(lines.filter { $0.hasPrefix("cache-control:") } == ["cache-control: \(field.sent)"])
         }
 
         /// A gateway can read directives that the caller's session adds to each request.
