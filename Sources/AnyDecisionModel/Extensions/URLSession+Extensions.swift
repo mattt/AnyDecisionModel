@@ -4,11 +4,10 @@
 import Foundation
 import HTTPTypes
 import HTTPTypesFoundation
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
-#else
-    import Synchronization
 #endif
 
 enum HTTP {
@@ -196,14 +195,20 @@ extension URLSession {
             // so each request has a session of its own, with the delegate that refuses one.
             let configuration = self.configuration.copy() as! URLSessionConfiguration
             configuration.urlCache = nil
+            let delegate = TaskDelegate(callersDelegate: self.delegate)
             let session = URLSession(
                 configuration: configuration,
-                delegate: TaskDelegate(callersDelegate: self.delegate),
+                delegate: delegate,
                 delegateQueue: self.delegateQueue
             )
             defer { session.finishTasksAndInvalidate() }
             let (data, response) = try await withLinuxRequestLock {
-                try await session.data(for: request)
+                do {
+                    return try await session.data(for: request)
+                } catch {
+                    guard let response = delegate.unansweredChallenge.withLock({ $0 }) else { throw error }
+                    return (Data(), response)
+                }
             }
         #else
             let (data, response) = try await dataWithoutStoring(for: request)
@@ -336,6 +341,9 @@ private final class TaskDelegate: NSObject, URLSessionDataDelegate {
     private let callersDelegate: (any URLSessionDelegate)?
 
     #if canImport(FoundationNetworking)
+        /// The error response of a challenge that this delegate cancelled because nothing could answer it.
+        let unansweredChallenge = Mutex<URLResponse?>(nil)
+
         init(callersDelegate: (any URLSessionDelegate)?) { self.callersDelegate = callersDelegate }
     #else
         /// The delegate that the session's delegate set on the task when the task was created, if any.
@@ -496,15 +504,21 @@ private final class TaskDelegate: NSObject, URLSessionDataDelegate {
             completionHandler:
                 @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
         ) {
-            guard let callersDelegate = callersDelegate as? any URLSessionTaskDelegate else {
-                return completionHandler(.performDefaultHandling, nil)
+            let answer: @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void = {
+                #if compiler(<6.3)
+                    // Before Swift 6.3, the default handling of a challenge without a proposed credential
+                    // does nothing, so the request never ends.
+                    if $0 == .performDefaultHandling, challenge.proposedCredential == nil {
+                        self.unansweredChallenge.withLock { $0 = challenge.failureResponse }
+                        return completionHandler(.cancelAuthenticationChallenge, nil)
+                    }
+                #endif
+                completionHandler($0, $1)
             }
-            callersDelegate.urlSession(
-                session,
-                task: task,
-                didReceive: challenge,
-                completionHandler: completionHandler
-            )
+            guard let callersDelegate = callersDelegate as? any URLSessionTaskDelegate else {
+                return answer(.performDefaultHandling, nil)
+            }
+            callersDelegate.urlSession(session, task: task, didReceive: challenge, completionHandler: answer)
         }
     #endif
 }

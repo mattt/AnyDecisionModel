@@ -65,6 +65,21 @@ struct RedirectTests {
         }
     }
 
+    @Test(arguments: [301, 302, 303])
+    func theseRedirectsToTheSameOriginDropTheBody(status: Int) async throws {
+        let server = try LoopbackServer { path in
+            path == "/moved" ? .init() : .init(status: status, headers: ["Location": "/moved"])
+        }
+        defer { server.stop() }
+
+        _ = try await URLSession.makeWithoutCache().send(.post, url: server.url, body: Data("prompt".utf8))
+
+        #expect(server.requests.count == 2)
+        let last = try #require(server.requests.last)
+        #expect(last.hasPrefix("GET /moved "))
+        #expect(!last.contains("prompt"))
+    }
+
     /// A caller's delegate that sends every redirected request to `target`, or refuses it.
     private final class CallersDelegate: NSObject, URLSessionTaskDelegate, Sendable {
         let target: URL?
@@ -159,11 +174,27 @@ struct RedirectTests {
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
-        await #expect(throws: DecisionError.self) {
+        let error = await #expect(throws: DecisionError.self) {
             _ = try await session.send(.post, url: server.url, body: Data("{}".utf8))
         }
 
+        #expect(error?.kind == .authenticationFailed)
         #expect(delegate.challenges.withLock { $0 } == 1)
+    }
+
+    /// Before Swift 6.3, FoundationNetworking never ends such a request by itself.
+    @Test func aChallengeWithoutADelegateThrows() async throws {
+        let server = try LoopbackServer { _ in
+            .init(status: 401, headers: ["WWW-Authenticate": #"Basic realm="test""#])
+        }
+        defer { server.stop() }
+
+        let error = await #expect(throws: DecisionError.self) {
+            _ = try await URLSession.makeWithoutCache().send(.post, url: server.url, body: Data("{}".utf8))
+        }
+
+        #expect(error?.kind == .authenticationFailed)
+        #expect(error?.response?.status.code == 401)
     }
 
     @Test(arguments: [307, 401])
@@ -190,6 +221,7 @@ struct RedirectTests {
         ("https://example.com/a", "https://EXAMPLE.com:443/b?c", true),
         ("http://localhost:11434", "http://localhost:11434/v1", true),
         ("http://example.com", "https://example.com", false),
+        ("https://example.com:8443", "http://example.com:8443", false),
         ("https://example.com", "https://www.example.com", false),
         ("https://example.com", "https://example.com:8443", false),
         ("https://example.com", "https://example.com.evil.test", false),
