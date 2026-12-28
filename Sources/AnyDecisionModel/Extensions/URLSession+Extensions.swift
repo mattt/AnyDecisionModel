@@ -7,6 +7,8 @@ import HTTPTypesFoundation
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
+#else
+    import Synchronization
 #endif
 
 enum HTTP {
@@ -124,7 +126,25 @@ enum HTTP {
 #endif
 
 extension URLSession {
+    /// Returns a session with the default configuration, but without a URL cache.
+    ///
+    /// `URLSessionConfiguration.default` has `URLCache.shared`,
+    /// which can keep requests and responses in files, without encryption.
+    ///
+    /// The default arguments of the remote backends use this method,
+    /// so it is `@usableFromInline`.
+    @usableFromInline
+    static func makeWithoutCache() -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }
+
     /// Sends a request and returns the body and response.
+    ///
+    /// No URL cache stores the request or its response, whatever the session's configuration says:
+    /// the request has the `no-store` directive in its `Cache-Control` header,
+    /// and the task's delegate refuses to have the response stored.
     ///
     /// For a status code outside 200 to 299,
     /// the values of credential headers in `headers`, such as `Authorization`,
@@ -159,13 +179,14 @@ extension URLSession {
             request.httpBody = body
             request.addValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        request.forbidStoring(in: self)
 
         #if canImport(FoundationNetworking)
             let (data, response) = try await withLinuxRequestLock {
                 try await self.data(for: request)
             }
         #else
-            let (data, response) = try await self.data(for: request)
+            let (data, response) = try await dataWithoutStoring(for: request)
         #endif
 
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -189,3 +210,179 @@ extension URLSession {
         return (data, httpResponse)
     }
 }
+
+extension URLRequest {
+    /// Tells every cache, the session's own included, to store neither this request nor its response.
+    ///
+    /// The task's delegate can't do this alone:
+    /// a URL session doesn't ask it about a 301 or 308 redirect before it stores one.
+    ///
+    /// A request's own field replaces the one that `session` adds to every request,
+    /// so the session's directives are copied to a request that has none.
+    fileprivate mutating func forbidStoring(in session: URLSession) {
+        let name = "Cache-Control"
+        let added = session.configuration.httpAdditionalHeaders?.first {
+            ($0.key as? String)?.caseInsensitiveCompare(name) == .orderedSame
+        }
+        let present = (value(forHTTPHeaderField: name) ?? added?.value as? String ?? "")
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let directives = present.filter { $0.lowercased() != "no-store" } + ["no-store"]
+        setValue(directives.joined(separator: ", "), forHTTPHeaderField: name)
+    }
+}
+
+#if !canImport(FoundationNetworking)
+    extension URLError {
+        /// Returns the error that a URL session gives for a cancelled request.
+        fileprivate static func cancelled(_ url: URL?) -> URLError {
+            var userInfo: [String: Any] = [:]
+            userInfo[NSURLErrorFailingURLErrorKey] = url
+            userInfo[NSURLErrorFailingURLStringErrorKey] = url?.absoluteString
+            return URLError(.cancelled, userInfo: userInfo)
+        }
+    }
+
+    extension URLSession {
+        /// Sends a request as `data(for:)` does, but stores no response in a URL cache.
+        ///
+        /// `data(for:delegate:)` doesn't ask a delegate before it stores a response,
+        /// and a request's `no-store` directive isn't enough:
+        /// a `URLProtocol` of the session can answer with the policy `.allowed`,
+        /// and then the session stores the response whatever the request says.
+        fileprivate func dataWithoutStoring(for request: URLRequest) async throws -> (Data, URLResponse) {
+            let task = dataTask(with: request)
+            let delegate = TaskDelegate(tasksDelegate: task.delegate)
+            task.delegate = delegate
+            return try await withTaskCancellationHandler {
+                try await delegate.answer(to: task)
+            } onCancel: {
+                task.cancel()
+            }
+        }
+    }
+
+    /// Collects a task's response, and keeps it and a redirected request out of URL caches.
+    ///
+    /// A task's own delegate receives a message in place of the session's delegate,
+    /// so this one asks the session's delegate what to do about a redirect.
+    /// A URL session asks a delegate that responds to that message, whatever protocol its class declares,
+    /// so this one does the same.
+    /// It asks a delegate that the session's delegate set on the task first.
+    /// The session's delegate still receives the messages that this one doesn't implement,
+    /// such as a request for credentials.
+    private final class TaskDelegate: NSObject, URLSessionDataDelegate {
+        private typealias Answer = Result<(Data, URLResponse), any Error>
+        private typealias Continuation = CheckedContinuation<(Data, URLResponse), any Error>
+
+        private struct State {
+            var data = Data()
+            /// The task's answer, which can arrive before the caller waits for it.
+            var answer: Answer?
+            var continuation: Continuation?
+        }
+
+        /// The delegate that the session's delegate set on the task when the task was created, if any.
+        ///
+        /// This delegate takes its place, so it passes on the messages that it doesn't implement.
+        private let tasksDelegate: (any URLSessionTaskDelegate)?
+        private let state = Mutex(State())
+
+        init(tasksDelegate: (any URLSessionTaskDelegate)?) { self.tasksDelegate = tasksDelegate }
+
+        /// Starts a task that has this delegate, and waits for its answer.
+        func answer(to task: URLSessionDataTask) async throws -> (Data, URLResponse) {
+            try await withCheckedThrowingContinuation { continuation in
+                let answer = state.withLock { state in
+                    if state.answer == nil { state.continuation = continuation }
+                    return state.answer
+                }
+                if let answer {
+                    continuation.resume(with: answer)
+                } else if task.state == .canceling || task.state == .completed {
+                    // The session's delegate can cancel a task when the session creates it,
+                    // and the message that the task has ended can then go out
+                    // before the task has this delegate.
+                    finish(with: .failure(task.error ?? URLError.cancelled(task.originalRequest?.url)))
+                } else {
+                    task.resume()
+                }
+            }
+        }
+
+        /// Keeps the first answer, and gives it to the caller if the caller waits already.
+        private func finish(with answer: Answer) {
+            let continuation = state.withLock { state -> Continuation? in
+                guard state.answer == nil else { return nil }
+                state.answer = answer
+                defer { state.continuation = nil }
+                return state.continuation
+            }
+            continuation?.resume(with: answer)
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || tasksDelegate?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? { tasksDelegate }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            state.withLock { $0.data.append(data) }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            willCacheResponse proposedResponse: CachedURLResponse,
+            completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            if let response = task.response, error == nil {
+                finish(with: .success((state.withLock { $0.data }, response)))
+            } else {
+                finish(with: .failure(error ?? URLError(.badServerResponse)))
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            let delegates: [(any URLSessionDelegate)?] = [tasksDelegate, session.delegate]
+            let decisions = delegates.lazy.compactMap { delegate in
+                (delegate as AnyObject?)?.urlSession(
+                    _:
+                    task:
+                    willPerformHTTPRedirection:
+                    newRequest:
+                    completionHandler:
+                )
+            }
+            guard let decide = decisions.first else {
+                completionHandler(request)
+                return
+            }
+            decide(session, task, response, request) { request in
+                // The delegate can return a request of its own, without this one's headers.
+                var request = request
+                request?.forbidStoring(in: session)
+                completionHandler(request)
+            }
+        }
+    }
+#endif
