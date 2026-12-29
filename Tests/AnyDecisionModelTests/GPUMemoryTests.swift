@@ -294,19 +294,20 @@ import Testing
             #expect(!recording.calls.contains(.clear))
         }
 
-        /// With equal idle limits, the result doesn't depend on which configuration came first.
-        @Test(arguments: [false, true])
-        func evictionClearsTheCacheIfAnyTiedConfigurationDoes(clearsFirst: Bool) async {
+        /// With equal idle limits, the result doesn't depend on which configuration came first,
+        /// or on the order of a set, which can differ for each limit.
+        @Test(arguments: [false, true], 1 ... 10)
+        func evictionClearsTheCacheIfAnyTiedConfigurationDoes(clearsFirst: Bool, idleCacheLimit: Int) async {
             for clears in [clearsFirst, !clearsFirst] {
                 let configuration = GPUMemoryConfiguration(
-                    activeCacheLimit: 100,
-                    idleCacheLimit: 10,
+                    activeCacheLimit: idleCacheLimit,
+                    idleCacheLimit: idleCacheLimit,
                     clearCacheOnEviction: clears
                 )
                 await manager.withScope(configuration) {}
             }
             manager.evict()
-            #expect(recording.calls == [.limit(100), .limit(10), .limit(100), .limit(10), .limit(10), .clear])
+            #expect(recording.calls == Array(repeating: .limit(idleCacheLimit), count: 5) + [.clear])
         }
 
         @Test func evictionKeepsTheCacheIfNoConfigurationClearsIt() async {
