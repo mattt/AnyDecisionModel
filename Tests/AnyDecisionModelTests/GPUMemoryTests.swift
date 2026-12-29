@@ -210,6 +210,23 @@ import Testing
             #expect(recording.calls.last == .clear)
         }
 
+        /// The limit can fall while another scope is active, and MLX might not allocate after that.
+        @Test(arguments: [(outer: 0, inner: 768_000_000), (outer: 100, inner: 200)])
+        func aCacheThatAnEarlierScopeFilledIsFreed(outer: Int, inner: Int) async {
+            let recording = RecordingManager(cacheMemory: inner)
+            let low = GPUMemoryConfiguration(activeCacheLimit: outer, idleCacheLimit: outer)
+            let high = GPUMemoryConfiguration(activeCacheLimit: inner, idleCacheLimit: outer)
+            await recording.manager.withScope(low) {
+                await recording.manager.withScope(high) {}
+                #expect(recording.calls == [.limit(outer), .limit(inner), .limit(outer)])
+            }
+            #expect(recording.calls.dropFirst(3) == [.limit(outer), .clear])
+
+            // Work that starts from idle doesn't count the earlier scope again.
+            await recording.manager.withScope(low) {}
+            #expect(recording.calls.dropFirst(5) == [.limit(outer), .limit(outer)])
+        }
+
         @Test func evictionWhenIdleSetsTheIdleLimitAndClearsTheCache() async {
             await manager.withScope(small) {}
             manager.evict()

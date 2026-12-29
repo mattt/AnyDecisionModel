@@ -21,6 +21,8 @@ import Foundation
             var activeScopes: [UUID: GPUMemoryConfiguration] = [:]
             /// Whether a model was removed while a scope was active.
             var isEvictionPending = false
+            /// The highest active limit since the last time that no scope was active.
+            var highestActiveCacheLimit = 0
 
             var idleCacheLimit: Int? { configurations.map(\.idleCacheLimit).max() }
 
@@ -61,6 +63,7 @@ import Foundation
             state.withLock { state in
                 state.configurations.insert(configuration)
                 state.activeScopes[id] = configuration
+                state.highestActiveCacheLimit = max(state.highestActiveCacheLimit, configuration.activeCacheLimit)
                 writeCacheLimit(of: state)
             }
             // The operation has released the weights that it held when the scope ends,
@@ -98,16 +101,18 @@ import Foundation
 
         private func endScope(_ id: UUID) {
             let cleanup = state.withLock { state -> Cleanup in
-                let previousLimit = state.cacheLimit
                 state.activeScopes[id] = nil
                 writeCacheLimit(of: state)
-                guard state.activeScopes.isEmpty, let previousLimit, let idleCacheLimit = state.idleCacheLimit
-                else { return .none }
-                defer { state.isEvictionPending = false }
+                guard state.activeScopes.isEmpty, let idleCacheLimit = state.idleCacheLimit else { return .none }
+                defer {
+                    state.isEvictionPending = false
+                    state.highestActiveCacheLimit = 0
+                }
                 if state.isEvictionPending, state.clearsCacheOnEviction { return .free }
                 // MLX applies a lower limit only when it next allocates, which an idle process might never do.
-                // Without a lower limit, leave the cache alone: MLX lets it exceed its limit by one buffer.
-                return idleCacheLimit < previousLimit ? .freeIfLarger(than: idleCacheLimit) : .none
+                // The limit can also have fallen earlier, when a scope with a larger limit ended.
+                // If it never fell, leave the cache alone: MLX lets it exceed its limit by one buffer.
+                return idleCacheLimit < state.highestActiveCacheLimit ? .freeIfLarger(than: idleCacheLimit) : .none
             }
             switch cleanup {
             case .none: break

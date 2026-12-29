@@ -538,9 +538,10 @@ depending on the memory of the device, and an idle limit of 50 MB.
 `.unconstrained` turns the limit off.
 The limit doesn't include the weights or the arrays that a request is using.
 
-If the idle limit is lower than the active limit,
-and the cache is larger than the idle limit when the last request ends,
-the models free all of MLX's cached buffers in the process.
+When the last request or prewarm ends,
+the models free all of MLX's cached buffers in the process
+if the cache is larger than the idle limit
+and an active limit since the models were last idle was higher than the idle limit.
 Removing a model from the shared cache also frees them,
 unless `clearCacheOnEviction` is `false`, as it is in `.unconstrained`.
 If a request or a prewarm is in progress, that happens when the last one ends.

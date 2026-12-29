@@ -32,8 +32,9 @@ import Foundation
     ///   they set the largest active limit of those that remain,
     ///   or the idle limit if none remains.
     ///   MLX applies a lower limit only at its next allocation,
-    ///   so if the idle limit is lower than the active limit and the cache is larger than the idle limit,
-    ///   they also free all of MLX's cached buffers in the process.
+    ///   so when none remains, they also free all of MLX's cached buffers in the process
+    ///   if the cache is larger than the idle limit
+    ///   and an active limit since the models were last idle was higher than the idle limit.
     /// - When you remove a model from the shared cache while no request or prewarm is in progress,
     ///   they set the idle limit and, if ``clearCacheOnEviction`` is `true`,
     ///   free all of MLX's cached buffers in the process.
