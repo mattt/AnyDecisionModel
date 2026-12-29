@@ -877,6 +877,8 @@ struct SystemOneDecisionModelTests {
         if let length = headers.removeValue(forKey: "content-length") {
             #expect(length == String(recorded.body.count))
         }
+        // Version 0.8 didn't send this header, which keeps the request out of URL caches.
+        #expect(headers.removeValue(forKey: "cache-control") == "no-store")
         #expect(headers == expectedHeaders)
         #expect(String(decoding: recorded.body, as: UTF8.self) == expectedBody)
     }

@@ -92,13 +92,14 @@ public struct GeminiDecisionModel: DecisionModel, CustomStringConvertible {
     ///     Defaults to `gemini-decision-2`.
     ///     Pass `gemini-decision-1` to keep the earlier model.
     ///   - session: The URL session for requests.
+    ///     By default, a session without a URL cache.
     ///   - retryPolicy: The retry behavior for eligible HTTP failures.
     public init(
         baseURL: URL = defaultBaseURL,
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? =
             GeminiDecisionModel.environmentAPIKey(),
         modelID: String = defaultModelID,
-        session: URLSession = URLSession(configuration: .default),
+        session: URLSession = .makeWithoutCache(),
         retryPolicy: RetryPolicy = .default
     ) {
         self.baseURL = baseURL

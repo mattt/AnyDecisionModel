@@ -164,6 +164,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
     ///     or `nil` to send no attachments.
     ///   - extraBody: Extra top-level fields to add to each request body.
     ///   - session: The URL session for requests.
+    ///     By default, a session without a URL cache.
     ///   - retryPolicy: The retry behavior for eligible HTTP failures.
     /// - Throws: ``DecisionError`` with the kind ``DecisionError/Kind/unsupportedOption``
     ///   if `extraBody` sets a reserved field
@@ -177,7 +178,7 @@ public struct SystemOneDecisionModel: DecisionModel, CustomStringConvertible {
         capabilities: DecisionCapabilities = DecisionCapabilities(),
         imageEncoding: ImageEncoding? = nil,
         extraBody: [String: JSONValue] = [:],
-        session: URLSession = URLSession(configuration: .default),
+        session: URLSession = .makeWithoutCache(),
         retryPolicy: RetryPolicy = .default
     ) throws {
         try Self.checkReservedKeys(extraBody: extraBody, headers: headers)
@@ -391,12 +392,13 @@ extension SystemOneDecisionModel {
     ///     Defaults to the value of `TYPESAFE_AI_API_KEY` or `TYPESAFE_API_KEY`.
     ///   - modelID: The Jev model identifier.
     ///   - session: The URL session for requests.
+    ///     By default, a session without a URL cache.
     ///   - retryPolicy: The retry behavior for eligible HTTP failures.
     public static func jev(
         baseURL: URL = jevDefaultBaseURL,
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? = jevEnvironmentAPIKey(),
         modelID: String = "jev-latest",
-        session: URLSession = URLSession(configuration: .default),
+        session: URLSession = .makeWithoutCache(),
         retryPolicy: RetryPolicy = .default
     ) -> SystemOneDecisionModel {
         SystemOneDecisionModel(
@@ -434,6 +436,7 @@ extension SystemOneDecisionModel {
     ///     and a negative value keeps it loaded.
     ///     `nil` uses the server's setting.
     ///   - session: The URL session for requests.
+    ///     By default, a session without a URL cache.
     ///   - retryPolicy: The retry behavior for eligible HTTP failures.
     ///     Defaults to ``RetryPolicy/never``.
     public static func ollama(
@@ -441,7 +444,7 @@ extension SystemOneDecisionModel {
         baseURL: URL = ollamaDefaultBaseURL,
         apiKey tokenProvider: @escaping @autoclosure @Sendable () -> String? = ollamaEnvironmentAPIKey(),
         keepAlive: TimeInterval? = nil,
-        session: URLSession = URLSession(configuration: .default),
+        session: URLSession = .makeWithoutCache(),
         retryPolicy: RetryPolicy = .never
     ) -> SystemOneDecisionModel {
         var extraBody: [String: JSONValue] = [:]

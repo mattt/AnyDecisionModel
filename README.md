@@ -457,6 +457,19 @@ and the fields of an error that you create are kept as they are.
 
 ## Backends
 
+The remote backends keep each request and its response out of URL caches,
+also when you pass a `URLSession` that has one,
+so your API key and state don't reach the cache's file on disk.
+For this, each request has the header `Cache-Control: no-store`,
+and the delegate of its task refuses to have the response stored.
+AnyDecisionModel 1.0.0 and earlier could store them, and an update doesn't remove those entries.
+To remove them, call `URLCache.shared.removeAllCachedResponses()` once,
+and do the same with the cache of a session that you passed.
+The call returns before the entries are gone, so the app must keep running for a few seconds after it.
+A command-line tool can instead delete the complete folder
+`~/Library/Caches/<bundle identifier or process name>`,
+as larger answers are in `fsCachedData` and the key is usually in `Cache.db-wal`.
+
 ### MLX
 
 `MLXDecisionModel` loads models through
