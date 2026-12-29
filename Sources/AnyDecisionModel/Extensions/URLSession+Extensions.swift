@@ -4,11 +4,10 @@
 import Foundation
 import HTTPTypes
 import HTTPTypesFoundation
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
-#else
-    import Synchronization
 #endif
 
 enum HTTP {
@@ -146,6 +145,16 @@ extension URLSession {
     /// the request has the `no-store` directive in its `Cache-Control` header,
     /// and the task's delegate refuses to have the response stored.
     ///
+    /// The session follows a redirect only to the same scheme, host, and port,
+    /// and keeps the `Authorization` header when it does.
+    /// A redirect to another origin throws a ``DecisionError`` with the redirect response,
+    /// and nothing is sent to that origin,
+    /// whatever the session's own delegate would decide.
+    ///
+    /// On Linux, each request is sent by a session of its own, made with this session's configuration.
+    /// This session's delegate is asked about redirects and credentials there, on its own queue,
+    /// but it receives no other message, and invalidating this session doesn't cancel the request.
+    ///
     /// For a status code outside 200 to 299,
     /// the values of credential headers in `headers`, such as `Authorization`,
     /// are replaced in the error's body,
@@ -182,8 +191,24 @@ extension URLSession {
         request.forbidStoring(in: self)
 
         #if canImport(FoundationNetworking)
+            // FoundationNetworking doesn't ask a task's own delegate about a redirect,
+            // so each request has a session of its own, with the delegate that refuses one.
+            let configuration = self.configuration.copy() as! URLSessionConfiguration
+            configuration.urlCache = nil
+            let delegate = TaskDelegate(callersDelegate: self.delegate)
+            let session = URLSession(
+                configuration: configuration,
+                delegate: delegate,
+                delegateQueue: self.delegateQueue
+            )
+            defer { session.finishTasksAndInvalidate() }
             let (data, response) = try await withLinuxRequestLock {
-                try await self.data(for: request)
+                do {
+                    return try await session.data(for: request)
+                } catch {
+                    guard let response = delegate.unansweredChallenge.withLock({ $0 }) else { throw error }
+                    return (Data(), response)
+                }
             }
         #else
             let (data, response) = try await dataWithoutStoring(for: request)
@@ -234,6 +259,24 @@ extension URLRequest {
     }
 }
 
+/// Whether two URLs have the same scheme, host, and port,
+/// so that a request for one can be sent to the other.
+func haveSameOrigin(_ first: URL, _ second: URL) -> Bool {
+    func origin(_ url: URL) -> (scheme: String?, host: String?, port: Int?) {
+        let scheme = url.scheme?.lowercased()
+        let defaultPort: Int? =
+            switch scheme {
+            case "http": 80
+            case "https": 443
+            default: nil
+            }
+        return (scheme, url.host?.lowercased(), url.port ?? defaultPort)
+    }
+    let a = origin(first)
+    let b = origin(second)
+    return a.scheme != nil && a.host != nil && a.scheme == b.scheme && a.host == b.host && a.port == b.port
+}
+
 #if !canImport(FoundationNetworking)
     extension URLError {
         /// Returns the error that a URL session gives for a cancelled request.
@@ -270,7 +313,7 @@ extension URLRequest {
                 task.cancel()
                 throw error ?? (state == .canceling ? URLError.cancelled(request.url) : DecisionError.startedTask)
             }
-            let delegate = TaskDelegate(tasksDelegate: task.delegate)
+            let delegate = TaskDelegate(callersDelegate: self.delegate, tasksDelegate: task.delegate)
             task.delegate = delegate
             return try await withTaskCancellationHandler {
                 try await delegate.answer(to: task)
@@ -279,34 +322,39 @@ extension URLRequest {
             }
         }
     }
+#endif
 
-    /// Collects a task's response, and keeps it and a redirected request out of URL caches.
-    ///
-    /// A task's own delegate receives a message in place of the session's delegate,
-    /// so this one asks the session's delegate what to do about a redirect.
-    /// A URL session asks a delegate that responds to that message, whatever protocol its class declares,
-    /// so this one does the same.
-    /// It asks a delegate that the session's delegate set on the task first.
-    /// The session's delegate still receives the messages that this one doesn't implement,
-    /// such as a request for credentials.
-    private final class TaskDelegate: NSObject, URLSessionDataDelegate {
-        private typealias Answer = Result<(Data, URLResponse), any Error>
-        private typealias Continuation = CheckedContinuation<(Data, URLResponse), any Error>
+/// Follows a redirect only to the origin of the request that the task started with.
+///
+/// The caller's delegate decides about such a redirect if it implements the method,
+/// as this delegate receives the message in its place,
+/// but it can't send the request to another origin either.
+/// A URL session asks a delegate that responds to that message, whatever protocol its class declares,
+/// so this one does the same on Apple platforms.
+/// It asks a delegate that the session's delegate set on the task first.
+///
+/// On Apple platforms, it also collects the task's response, and keeps it out of URL caches.
+/// The session's delegate still receives the messages that this one doesn't implement there,
+/// such as a request for credentials.
+private final class TaskDelegate: NSObject, URLSessionDataDelegate {
+    /// The delegate of the session that the caller passed.
+    private let callersDelegate: (any URLSessionDelegate)?
 
-        private struct State {
-            var data = Data()
-            /// The task's answer, which can arrive before the caller waits for it.
-            var answer: Answer?
-            var continuation: Continuation?
-        }
+    #if canImport(FoundationNetworking)
+        /// The error response of a challenge that this delegate cancelled because nothing could answer it.
+        let unansweredChallenge = Mutex<URLResponse?>(nil)
 
+        init(callersDelegate: (any URLSessionDelegate)?) { self.callersDelegate = callersDelegate }
+    #else
         /// The delegate that the session's delegate set on the task when the task was created, if any.
         ///
         /// This delegate takes its place, so it passes on the messages that it doesn't implement.
         private let tasksDelegate: (any URLSessionTaskDelegate)?
-        private let state = Mutex(State())
 
-        init(tasksDelegate: (any URLSessionTaskDelegate)?) { self.tasksDelegate = tasksDelegate }
+        init(callersDelegate: (any URLSessionDelegate)?, tasksDelegate: (any URLSessionTaskDelegate)?) {
+            self.callersDelegate = callersDelegate
+            self.tasksDelegate = tasksDelegate
+        }
 
         /// Starts a task that has this delegate, and waits for its answer.
         func answer(to task: URLSessionDataTask) async throws -> (Data, URLResponse) {
@@ -345,6 +393,18 @@ extension URLRequest {
 
         override func forwardingTarget(for selector: Selector!) -> Any? { tasksDelegate }
 
+        private typealias Answer = Result<(Data, URLResponse), any Error>
+        private typealias Continuation = CheckedContinuation<(Data, URLResponse), any Error>
+
+        private struct State {
+            var data = Data()
+            /// The task's answer, which can arrive before the caller waits for it.
+            var answer: Answer?
+            var continuation: Continuation?
+        }
+
+        private let state = Mutex(State())
+
         func urlSession(
             _ session: URLSession,
             dataTask: URLSessionDataTask,
@@ -374,15 +434,52 @@ extension URLRequest {
                 finish(with: .failure(error ?? URLError(.badServerResponse)))
             }
         }
+    #endif
 
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping @Sendable (URLRequest?) -> Void
-        ) {
-            let delegates: [(any URLSessionDelegate)?] = [tasksDelegate, session.delegate]
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let original = task.originalRequest?.url, let target = request.url,
+            haveSameOrigin(original, target)
+        else {
+            // The redirect response becomes the task's response.
+            completionHandler(nil)
+            return
+        }
+        // On Apple platforms, a URL session removes this header from a redirected request.
+        var request = request
+        if request.value(forHTTPHeaderField: "Authorization") == nil {
+            request.setValue(
+                task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
+                forHTTPHeaderField: "Authorization"
+            )
+        }
+        let finish: @Sendable (URLRequest?) -> Void = { request in
+            guard var request, let target = request.url, haveSameOrigin(original, target) else {
+                completionHandler(nil)
+                return
+            }
+            // The caller's delegate can return a request of its own, without this one's headers.
+            request.forbidStoring(in: session)
+            completionHandler(request)
+        }
+        #if canImport(FoundationNetworking)
+            guard let callersDelegate = callersDelegate as? any URLSessionTaskDelegate else {
+                return finish(request)
+            }
+            callersDelegate.urlSession(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: finish
+            )
+        #else
+            let delegates: [(any URLSessionDelegate)?] = [tasksDelegate, callersDelegate]
             let decisions = delegates.lazy.compactMap { delegate in
                 (delegate as AnyObject?)?.urlSession(
                     _:
@@ -392,16 +489,36 @@ extension URLRequest {
                     completionHandler:
                 )
             }
-            guard let decide = decisions.first else {
-                completionHandler(request)
-                return
-            }
-            decide(session, task, response, request) { request in
-                // The delegate can return a request of its own, without this one's headers.
-                var request = request
-                request?.forbidStoring(in: session)
-                completionHandler(request)
-            }
-        }
+            guard let decide = decisions.first else { return finish(request) }
+            decide(session, task, response, request, finish)
+        #endif
     }
-#endif
+
+    #if canImport(FoundationNetworking)
+        /// Passes a request for credentials to the caller's delegate,
+        /// which isn't the delegate of the session that sends the request on Linux.
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler:
+                @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            let answer: @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void = {
+                #if compiler(<6.3)
+                    // Before Swift 6.3, the default handling of a challenge without a proposed credential
+                    // does nothing, so the request never ends.
+                    if $0 == .performDefaultHandling, challenge.proposedCredential == nil {
+                        self.unansweredChallenge.withLock { $0 = challenge.failureResponse }
+                        return completionHandler(.cancelAuthenticationChallenge, nil)
+                    }
+                #endif
+                completionHandler($0, $1)
+            }
+            guard let callersDelegate = callersDelegate as? any URLSessionTaskDelegate else {
+                return answer(.performDefaultHandling, nil)
+            }
+            callersDelegate.urlSession(session, task: task, didReceive: challenge, completionHandler: answer)
+        }
+    #endif
+}

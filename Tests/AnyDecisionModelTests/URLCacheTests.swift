@@ -26,8 +26,8 @@ struct URLCacheTests {
         }
     }
 
-    // This uses Apple's `URLCache` initializer and the Network framework.
-    #if canImport(Network)
+    // FoundationNetworking stores none of these responses, so there's nothing to compare with.
+    #if !canImport(FoundationNetworking)
         /// A URL cache with files in a temporary directory.
         private final class TemporaryCache {
             let directory = FileManager.default.temporaryDirectory
@@ -57,10 +57,9 @@ struct URLCacheTests {
             func contents() async throws -> Data {
                 #expect(cache.currentMemoryUsage == 0, "The cache has a response in memory.")
                 let server = try LoopbackServer()
-                let url = try await server.start()
                 defer { server.stop() }
                 let marker = "control-\(UUID().uuidString)"
-                var request = URLRequest(url: url)
+                var request = URLRequest(url: server.url)
                 request.setValue(marker, forHTTPHeaderField: "Authorization")
                 _ = try await makeSession().data(for: request)
                 var contents = Data()
@@ -82,38 +81,6 @@ struct URLCacheTests {
                     if let data = try? Data(contentsOf: file) { contents.append(data) }
                 }
                 return contents
-            }
-        }
-
-        /// A remote backend.
-        enum Backend: CaseIterable {
-            case openAI, gemini, systemOne, jev, ollama
-
-            func model(baseURL: URL, session: URLSession) throws -> any DecisionModel {
-                switch self {
-                case .openAI:
-                    OpenAIDecisionModel(baseURL: baseURL, apiKey: "secret", session: session, retryPolicy: .never)
-                case .gemini:
-                    GeminiDecisionModel(baseURL: baseURL, apiKey: "secret", session: session, retryPolicy: .never)
-                case .systemOne:
-                    try SystemOneDecisionModel(
-                        baseURL: baseURL,
-                        modelID: "m",
-                        apiKey: "secret",
-                        headers: ["Cache-Control": "max-age=60"],
-                        session: session,
-                        retryPolicy: .never
-                    )
-                case .jev:
-                    SystemOneDecisionModel.jev(
-                        baseURL: baseURL,
-                        apiKey: "secret",
-                        session: session,
-                        retryPolicy: .never
-                    )
-                case .ollama:
-                    SystemOneDecisionModel.ollama(modelID: "m", baseURL: baseURL, apiKey: "secret", session: session)
-                }
             }
         }
 
@@ -143,47 +110,30 @@ struct URLCacheTests {
             }
         }
 
-        @Test(arguments: Backend.allCases, [nil] + PermanentRedirect.all)
-        func aRequestIsntStored(backend: Backend, redirect: PermanentRedirect?) async throws {
-            // The path that each backend sends its request to isn't known here,
-            // so the server learns it from a first request, without a cache.
-            let probe = try LoopbackServer()
-            let probeURL = try await probe.start()
-            defer { probe.stop() }
-            try await decide(with: backend.model(baseURL: probeURL, session: .makeWithoutCache()))
-            let path = try #require(probe.requests.first?.split(separator: " ").dropFirst().first.map(String.init))
-
+        @Test(arguments: RemoteBackend.allCases, [nil] + PermanentRedirect.all)
+        func aRequestIsntStored(backend: RemoteBackend, redirect: PermanentRedirect?) async throws {
             for reply in Reply.allCases {
-                let other = try LoopbackServer(["/moved": reply.answer])
-                let otherURL = try await other.start()
+                let other = try LoopbackServer { _ in reply.answer }
                 defer { other.stop() }
-                var answers = ["/moved": reply.answer, path: reply.answer]
-                if let redirect {
-                    let location =
-                        redirect.toAnotherOrigin ? otherURL.appending(path: "moved").absoluteString : "/moved"
-                    answers[path] = .init(status: redirect.status, headers: ["Location": location], body: "")
+                let location = redirect?.toAnotherOrigin == true ? "\(other.url)/moved" : "/moved"
+                let server = try LoopbackServer { path in
+                    guard let redirect, path != "/moved" else { return reply.answer }
+                    return .init(status: redirect.status, headers: ["Location": location], body: "")
                 }
-                let server = try LoopbackServer(answers)
-                let url = try await server.start()
                 defer { server.stop() }
                 let cache = try TemporaryCache()
-                try await decide(with: backend.model(baseURL: url, session: cache.makeSession()))
+                _ = try await errorOfDecision(
+                    with: backend.model(baseURL: server.url, session: cache.makeSession())
+                )
 
-                // The session follows a redirect to another origin too.
-                #expect(server.requests.count + other.requests.count == (redirect == nil ? 1 : 2))
+                #expect(server.requests.count == (redirect?.toAnotherOrigin == false ? 2 : 1))
+                #expect(other.requests.isEmpty)
                 #expect(server.requests.first?.contains("secret") == true)
                 #expect(server.requests.first?.contains("prompt") == true)
                 let contents = try await cache.contents()
                 for secret in ["secret", "prompt", "reply"] {
                     #expect(contents.range(of: Data(secret.utf8)) == nil, "\(reply): the cache has the \(secret).")
                 }
-            }
-        }
-
-        /// Asks a question that every answer of the server makes throw.
-        private func decide(with model: any DecisionModel) async throws {
-            await #expect(throws: (any Error).self) {
-                _ = try await DecisionSession(model: model, state: .text("prompt")).probability(of: "Is it urgent?")
             }
         }
 
@@ -238,18 +188,17 @@ struct URLCacheTests {
 
         @Test(arguments: [301, 307, 308], [true, false])
         func theCallersDelegateDecidesAboutARedirect(status: Int, follows: Bool) async throws {
-            let server = try LoopbackServer([
-                "/": .init(status: status, headers: ["Location": "/moved"]),
-                "/moved": .init(body: #"{"a":"reply"}"#),
-            ])
-            let url = try await server.start()
+            let server = try LoopbackServer { path in
+                path == "/moved"
+                    ? .init(body: #"{"a":"reply"}"#) : .init(status: status, headers: ["Location": "/moved"])
+            }
             defer { server.stop() }
             let cache = try TemporaryCache()
             let delegate = CallersDelegate(follows: follows)
             let session = cache.makeSession(delegate: delegate)
 
             let body = Data(#"{"a":"prompt"}"#.utf8)
-            let answer = try? await session.send(.post, url: url.appending(path: "/"), body: body)
+            let answer = try? await session.send(.post, url: server.url, body: body)
 
             #expect((answer != nil) == follows)
             #expect(server.requests.count == (follows ? 2 : 1))
@@ -326,14 +275,13 @@ struct URLCacheTests {
 
         @Test(arguments: [true, false])
         func aDelegateIsAskedWhateverItsClassDeclares(isForwarded: Bool) async throws {
-            let server = try LoopbackServer(["/": .init(status: 308, headers: ["Location": "/moved"])])
-            let url = try await server.start()
+            let server = try LoopbackServer { _ in .init(status: 308, headers: ["Location": "/moved"]) }
             defer { server.stop() }
             let delegate: any URLSessionDelegate = isForwarded ? ForwardingDelegate() : UndeclaredDelegate()
             let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
 
             let error = await #expect(throws: DecisionError.self) {
-                _ = try await session.send(.post, url: url.appending(path: "/"), body: Data("{}".utf8))
+                _ = try await session.send(.post, url: server.url, body: Data("{}".utf8))
             }
 
             #expect(error?.response?.status.code == 308)
@@ -378,14 +326,13 @@ struct URLCacheTests {
         @Test(arguments: [308, 401])
         func aDelegateThatTheCallerSetsOnTheTaskIsAsked(status: Int) async throws {
             let headers = ["Location": "/moved", "WWW-Authenticate": #"Basic realm="test""#]
-            let server = try LoopbackServer(["/": .init(status: status, headers: headers)])
-            let url = try await server.start()
+            let server = try LoopbackServer { _ in .init(status: status, headers: headers) }
             defer { server.stop() }
             let delegate = DelegatingDelegate()
             let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
 
             let error = await #expect(throws: DecisionError.self) {
-                _ = try await session.send(.post, url: url.appending(path: "/"), body: Data("{}".utf8))
+                _ = try await session.send(.post, url: server.url, body: Data("{}".utf8))
             }
 
             #expect(error?.response?.status.code == status)
@@ -456,7 +403,7 @@ struct URLCacheTests {
 
         @Test func aTaskStartedWhenItsCreatedThrows() async throws {
             let server = try LoopbackServer()
-            let url = try await server.start()
+            let url = server.url
             defer { server.stop() }
             let session = URLSession(configuration: .ephemeral, delegate: StartingDelegate(), delegateQueue: nil)
             defer { session.invalidateAndCancel() }
@@ -470,7 +417,7 @@ struct URLCacheTests {
 
         @Test func eachRequestCancelledAtARandomMomentEnds() async throws {
             let server = try LoopbackServer()
-            let url = try await server.start()
+            let url = server.url
             defer { server.stop() }
             let session = URLSession(configuration: .ephemeral)
             defer { session.invalidateAndCancel() }
@@ -501,7 +448,7 @@ struct URLCacheTests {
         @Test(arguments: [(nil, "no-cache, no-store"), ("max-age=60", "max-age=60, no-store")], [true, false])
         func aRequestKeepsTheSessionsCachePolicy(field: (value: String?, sent: String), inSession: Bool) async throws {
             let server = try LoopbackServer()
-            let url = try await server.start()
+            let url = server.url
             defer { server.stop() }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -519,13 +466,17 @@ struct URLCacheTests {
         @Test(arguments: ["Cache-Control", "cache-control", "CACHE-CONTROL"], [nil, "no-cache"])
         func aRequestKeepsTheSessionsCacheControl(name: String, value: String?) async throws {
             let server = try LoopbackServer()
-            let url = try await server.start()
             defer { server.stop() }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpAdditionalHeaders = [name: "max-age=60, x-gateway=1"]
 
             _ = try await URLSession(configuration: configuration)
-                .send(.post, url: url, headers: value.map { ["Cache-Control": $0] } ?? [:], body: Data("{}".utf8))
+                .send(
+                    .post,
+                    url: server.url,
+                    headers: value.map { ["Cache-Control": $0] } ?? [:],
+                    body: Data("{}".utf8)
+                )
 
             // As in any URL session, the request's own value replaces the session's.
             let expected = "cache-control: \(value ?? "max-age=60, x-gateway=1"), no-store"
@@ -536,11 +487,15 @@ struct URLCacheTests {
         @Test(arguments: [nil, "no-cache", "No-Store"])
         func aRequestKeepsItsOwnCacheControl(value: String?) async throws {
             let server = try LoopbackServer()
-            let url = try await server.start()
             defer { server.stop() }
 
             _ = try await URLSession(configuration: .ephemeral)
-                .send(.post, url: url, headers: value.map { ["Cache-Control": $0] } ?? [:], body: Data("{}".utf8))
+                .send(
+                    .post,
+                    url: server.url,
+                    headers: value.map { ["Cache-Control": $0] } ?? [:],
+                    body: Data("{}".utf8)
+                )
 
             let lines = try #require(server.requests.first).lowercased().components(separatedBy: "\r\n")
             let field = try #require(lines.first { $0.hasPrefix("cache-control:") })

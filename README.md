@@ -110,7 +110,7 @@ Add the package to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/mattt/AnyDecisionModel", from: "1.0.0")
+    .package(url: "https://github.com/mattt/AnyDecisionModel", from: "1.0.1")
 ]
 ```
 
@@ -123,7 +123,7 @@ Enable the `MLX`, `CoreAI`, or `Llama` trait for the local backends:
 ```swift
 .package(
     url: "https://github.com/mattt/AnyDecisionModel",
-    from: "1.0.0",
+    from: "1.0.1",
     traits: ["MLX", "CoreAI", "Llama"]
 )
 ```
@@ -469,6 +469,18 @@ The call returns before the entries are gone, so the app must keep running for a
 A command-line tool can instead delete the complete folder
 `~/Library/Caches/<bundle identifier or process name>`,
 as larger answers are in `fsCachedData` and the key is usually in `Cache.db-wal`.
+
+The remote backends follow a redirect only to the same scheme, host, and port,
+and keep the API key when they do.
+For any other redirect, they throw a `DecisionError` of the kind `httpError`
+with the redirect response, and send nothing to the other server,
+also when the delegate of your `URLSession` would.
+The error has the new address in `response?.headerFields[.location]`.
+Set `baseURL` to that address, without the path that the backend adds,
+such as `/v1beta/decisions` for Gemini.
+After a 301, 302, or 303 redirect, the backends send a `GET` request without the body.
+After a 307 or 308 redirect, the backends send the body again, but only on Apple platforms.
+On Linux, each request also opens its own connection.
 
 ### MLX
 
