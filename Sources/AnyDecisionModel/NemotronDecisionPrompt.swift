@@ -509,7 +509,7 @@ enum NemotronDecisionPrompt {
             vocabularySize: Int
         ) throws {
             func check(_ id: Int, _ name: String) throws {
-                guard Self.isInVocabulary(id, vocabularySize: vocabularySize) else {
+                guard Vocabulary(size: vocabularySize).contains(id) else {
                     throw DecisionError.modelUnavailable(
                         "decision.json: \(name) \(id) is outside the model's vocabulary of \(vocabularySize) tokens."
                     )
@@ -552,18 +552,7 @@ enum NemotronDecisionPrompt {
         ///   - part: The name of the rendered text, for the error.
         /// - Throws: ``DecisionError/modelUnavailable(_:)`` for a token ID outside the vocabulary.
         func checkInput(_ tokens: [Int], part: String) throws {
-            if let id = tokens.first(where: { !Self.isInVocabulary($0, vocabularySize: vocabularySize) }) {
-                throw DecisionError.modelUnavailable(
-                    "The rendered \(part) has the token ID \(id), "
-                        + "outside the model's vocabulary of \(vocabularySize) tokens."
-                )
-            }
-        }
-
-        /// Returns whether an ID is a row of the output projection and an exact `Int32`,
-        /// the type of the token IDs that the model reads.
-        private static func isInVocabulary(_ id: Int, vocabularySize: Int) -> Bool {
-            (0 ..< vocabularySize).contains(id) && Int32(exactly: id) != nil
+            try Vocabulary(size: vocabularySize).checkInput(tokens, part: part)
         }
     }
 
