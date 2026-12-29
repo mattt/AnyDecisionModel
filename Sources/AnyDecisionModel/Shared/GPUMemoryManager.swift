@@ -114,7 +114,7 @@ import Foundation
             case .freeIfLarger(let limit):
                 // MLX reads this size without its allocator's lock, so the value can be out of date.
                 // The worst result is to free the cache once too often or once too seldom.
-                if cacheMemory() > limit { freeCache() }
+                if let size = ignoringMLXErrors(cacheMemory), size > limit { freeCache() }
             case .free: freeCache()
             }
         }
@@ -124,7 +124,7 @@ import Foundation
         /// Call this under the lock, so that two changes can't apply their limits in the wrong order.
         private func writeCacheLimit(of state: State) {
             guard let limit = state.cacheLimit else { return }
-            setCacheLimit(limit)
+            ignoringMLXErrors { setCacheLimit(limit) }
         }
 
         /// Frees all of MLX's cached buffers, because MLX has no function that frees a part of them.
@@ -134,7 +134,20 @@ import Foundation
         /// so buffers that this work releases later can return to the cache, within the limit.
         /// A scope that starts in the meantime loses only buffers that it could have reused.
         private func freeCache() {
-            clearCache()
+            ignoringMLXErrors(clearCache)
+        }
+
+        /// Calls MLX, and returns `nil` if MLX reports an error.
+        ///
+        /// The first call to MLX's allocator starts Metal,
+        /// which fails without a Metal device or MLX's shader library.
+        /// By default, MLX then stops the process.
+        /// A limit isn't necessary for a correct answer, so the manager ignores the error.
+        /// The model then loads, and reports a missing file or any other problem, as it would without a limit.
+        /// The next change of the limit tries again.
+        @discardableResult
+        private func ignoringMLXErrors<T>(_ body: () -> T) -> T? {
+            try? withError { body() }
         }
     }
 #endif
