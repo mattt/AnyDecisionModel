@@ -60,7 +60,7 @@ import Testing
     // MARK: - Attention
 
     /// A cache that gives the model an explicit attention mask.
-    private final class MaskedKVCache: KVCache {
+    final class MaskedKVCache: KVCache {
         private let inner = BidirectionalKVCache()
         private let mask: MLXArray
 

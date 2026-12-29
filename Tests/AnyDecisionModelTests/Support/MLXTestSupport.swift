@@ -23,6 +23,13 @@ import Foundation
     /// that has the checkpoint's decision and tokenizer files.
     let shouldRunMLXNemotronTests = isMLXEnabled(by: "ENABLE_MLX_NEMOTRON_TESTS")
 
+    /// Whether tests that run SenseNova Decision 4B are enabled.
+    ///
+    /// Set `ENABLE_MLX_SENSENOVA_TESTS=1` to run them,
+    /// and `MLX_SENSENOVA_MODEL_DIRECTORY` to the 8-bit MLX checkpoint
+    /// that `scripts/convert-sensenova-decision.py` writes by default.
+    let shouldRunMLXSenseNovaTests = isMLXEnabled(by: "ENABLE_MLX_SENSENOVA_TESTS")
+
     private func isMLXEnabled(by variable: String) -> Bool {
         #if arch(arm64)
             guard ProcessInfo.processInfo.environment[variable] != nil else { return false }
