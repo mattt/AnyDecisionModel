@@ -29,10 +29,17 @@ enum PythonJSON {
     ///     or `nil` for Python's default compact form,
     ///     which separates items with `", "` and keys from values with `": "`.
     static func encode(_ value: JSONValue, indent: Int? = nil) -> String {
-        encode(value, indent: indent, level: 0)
+        encode(value, indent: indent, space: " ", level: 0)
     }
 
-    private static func encode(_ value: JSONValue, indent: Int?, level: Int) -> String {
+    /// Encodes a JSON value with no spaces between items,
+    /// as Python's `json.dumps(value, ensure_ascii=False, separators=(",", ":"))` does.
+    static func encodeWithoutSpaces(_ value: JSONValue) -> String {
+        encode(value, indent: nil, space: "", level: 0)
+    }
+
+    /// - Parameter space: The text after each colon, and after each comma if there is no indent.
+    private static func encode(_ value: JSONValue, indent: Int?, space: String, level: Int) -> String {
         switch value {
         case .null:
             return "null"
@@ -46,24 +53,29 @@ enum PythonJSON {
             return string(value)
         case .array(let elements):
             guard !elements.isEmpty else { return "[]" }
-            let items = elements.map { encode($0, indent: indent, level: level + 1) }
-            return container(items, open: "[", close: "]", indent: indent, level: level)
+            let items = elements.map { encode($0, indent: indent, space: space, level: level + 1) }
+            return container(items, open: "[", close: "]", indent: indent, space: space, level: level)
         case .object(let members):
             guard !members.isEmpty else { return "{}" }
             let keys = members.keys.sorted { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }
             let items = keys.map { key in
-                "\(string(key)): \(encode(members[key]!, indent: indent, level: level + 1))"
+                "\(string(key)):\(space)\(encode(members[key]!, indent: indent, space: space, level: level + 1))"
             }
-            return container(items, open: "{", close: "}", indent: indent, level: level)
+            return container(items, open: "{", close: "}", indent: indent, space: space, level: level)
         }
     }
 
     /// Lays out the items of an array or object.
-    private static func container(_ items: [String], open: String, close: String, indent: Int?, level: Int)
-        -> String
-    {
+    private static func container(
+        _ items: [String],
+        open: String,
+        close: String,
+        indent: Int?,
+        space: String,
+        level: Int
+    ) -> String {
         guard let indent else {
-            return open + items.joined(separator: ", ") + close
+            return open + items.joined(separator: ",\(space)") + close
         }
         let inner = String(repeating: " ", count: indent * (level + 1))
         let outer = String(repeating: " ", count: indent * level)

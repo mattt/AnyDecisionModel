@@ -21,14 +21,15 @@ import Foundation
     ///
     /// Choice options are labeled A to Z, so a choice can have at most 26 options.
     /// Score levels are labeled 0 to 9, so a score can have at most 10 levels.
-    /// ``PromptFormat/nemotronDecision(layout:)`` uses the checkpoint's codes and limits instead.
+    /// ``PromptFormat/nemotronDecision(layout:)`` uses the checkpoint's codes and limits instead,
+    /// and ``PromptFormat/senseNovaDecision`` allows 255 options.
     ///
     /// Sessions share loaded weights.
     /// With ``prefixCaching``, which is off by default,
     /// each session that uses the standard or d1 prompt
     /// keeps its own cache for the prompt prefix that contains the state,
     /// and every question runs on a copy of that cache.
-    /// ``PromptFormat/nemotronDecision(layout:)`` doesn't use this cache.
+    /// ``PromptFormat/nemotronDecision(layout:)`` and ``PromptFormat/senseNovaDecision`` don't use this cache.
     ///
     /// Probabilities are raw by default. Set ``calibration`` to apply a fitted calibration.
     ///
@@ -42,6 +43,8 @@ import Foundation
     /// which don't read next-token probabilities:
     /// the model reads the state and each question with attention in both directions,
     /// and reads each answer from the logits of the option codes at a readout token.
+    /// It also runs SenseNova Decision models, such as SenseNova Decision 4B, on text and JSON states,
+    /// which read each answer from a classifier at a readout token.
     /// See ``PromptFormat``.
     public struct MLXDecisionModel: DecisionModel {
         /// How the model writes prompts and reads answers.
@@ -55,6 +58,8 @@ import Foundation
             /// and whose `auto_map.AutoModel` ends in `.D1Model` uses ``d1LFM2``.
             /// A model whose `architectures` include `NemotronForDecision`
             /// uses ``nemotronDecision(layout:)`` with the checkpoint's layout.
+            /// A model whose `architectures` include `SenseNovaDecisionModel`
+            /// uses ``senseNovaDecision``.
             /// Every other model uses ``standard``.
             case automatic
 
@@ -115,6 +120,39 @@ import Foundation
             /// - Parameter layout: How the state and the questions attend to each other,
             ///   or `nil` for the layout in the checkpoint's `decision.json`.
             case nemotronDecision(layout: AttentionLayout? = nil)
+
+            /// The prompt, attention, and readout of SenseNova Decision models,
+            /// such as SenseNova Decision 4B, for questions about text.
+            ///
+            /// This follows `processing.py` and `model.py` in the
+            /// [sensenova/SenseNova-Decision-4B](https://huggingface.co/sensenova/SenseNova-Decision-4B)
+            /// repository.
+            /// The model reads the state and one question in each forward pass.
+            /// Its full-attention layers attend in both directions,
+            /// and its Gated DeltaNet layers read from start to end.
+            /// A classifier that is separate from the token embedding
+            /// gives one logit for each option at the prompt's last token,
+            /// and the options are the question's whole answer space,
+            /// so each answer's ``DecisionSession/Diagnostics/allowedAnswerMass`` is 1.
+            ///
+            /// A choice can have at most 255 options and a score at most 10 levels.
+            /// A prompt can have at most 262,144 tokens,
+            /// and fewer if its estimated memory is more than the device recommends for the GPU.
+            /// A longer prompt throws ``DecisionError/unsupportedQuestion(index:reason:)`` before inference.
+            /// A binary question lists true before false,
+            /// as the publisher's code does for a question without criteria.
+            ///
+            /// The model directory must have a checkpoint
+            /// that `scripts/convert-sensenova-decision.py` converted.
+            /// The script writes 8-bit weights by default.
+            /// It can also write 4-bit weights, which take less memory but change more answers.
+            /// The state must be text, or JSON with finite numbers
+            /// that is an object, an array, or a string.
+            /// The model's image, video, box, and event-time inputs aren't supported.
+            /// ``MLXDecisionModel/systemPrompt``, ``MLXDecisionModel/closedThinkFallback``,
+            /// ``MLXDecisionModel/rotationDebiasing``, ``MLXDecisionModel/prefixCaching``,
+            /// and ``MLXDecisionModel/maximumBatchSize`` don't apply.
+            case senseNovaDecision
         }
 
         /// How a Nemotron Decision model's state and questions attend to each other.
@@ -218,6 +256,7 @@ import Foundation
         /// It defaults to ``PromptFormat/automatic``,
         /// which uses ``PromptFormat/d1LFM2`` for d1 models on LFM2-VL,
         /// ``PromptFormat/nemotronDecision(layout:)`` for Nemotron Decision models,
+        /// ``PromptFormat/senseNovaDecision`` for SenseNova Decision models,
         /// and ``PromptFormat/standard`` for other models.
         public var promptFormat: PromptFormat
 
@@ -291,6 +330,7 @@ import Foundation
         /// which the model reads when it loads,
         /// so the capabilities have no fixed limit on questions, options, or levels,
         /// and a request over the checkpoint's limits throws when the model reads it.
+        /// ``PromptFormat/senseNovaDecision`` allows 255 choice options and 10 score levels.
         /// Every other format, including ``PromptFormat/automatic``,
         /// allows 26 choice options and 10 score levels.
         public var capabilities: DecisionCapabilities {
@@ -300,6 +340,9 @@ import Foundation
                     maximumScoreLevels: nil,
                     probabilitySource: .native
                 )
+            }
+            if promptFormat == .senseNovaDecision {
+                return SenseNovaDecisionPrompt.capabilities
             }
             return DecisionCapabilities(
                 maximumChoiceOptions: TokenScoring.choiceLabels.count,
@@ -346,9 +389,15 @@ import Foundation
         /// - Parameters:
         ///   - declaresD1LFM2: Whether the model's `config.json` declares a d1 model.
         ///   - declaresNemotronDecision: Whether the model's `config.json` declares a Nemotron Decision model.
-        func resolvedFormat(declaresD1LFM2: Bool, declaresNemotronDecision: Bool = false) -> PromptFormat {
+        ///   - declaresSenseNovaDecision: Whether the model's `config.json` declares a SenseNova Decision model.
+        func resolvedFormat(
+            declaresD1LFM2: Bool,
+            declaresNemotronDecision: Bool = false,
+            declaresSenseNovaDecision: Bool = false
+        ) -> PromptFormat {
             guard promptFormat == .automatic else { return promptFormat }
             if declaresNemotronDecision { return .nemotronDecision() }
+            if declaresSenseNovaDecision { return .senseNovaDecision }
             return declaresD1LFM2 ? .d1LFM2 : .standard
         }
 
@@ -360,10 +409,13 @@ import Foundation
         ///   or if the model is a Nemotron Decision model and the format is another one.
         ///   A Nemotron Decision model's output projection reads only its option codes,
         ///   so the other formats can't read it.
+        ///   The same applies to ``PromptFormat/senseNovaDecision`` and SenseNova Decision models,
+        ///   whose classifier has no row for a token.
         func resolvedFormat(for loaded: LoadedModel) throws -> PromptFormat {
             let format = resolvedFormat(
                 declaresD1LFM2: loaded.declaresD1LFM2,
-                declaresNemotronDecision: loaded.nemotronDecision != nil
+                declaresNemotronDecision: loaded.nemotronDecision != nil,
+                declaresSenseNovaDecision: loaded.senseNovaDecision != nil
             )
             let isNemotronFormat = if case .nemotronDecision = format { true } else { false }
             if isNemotronFormat != (loaded.nemotronDecision != nil) {
@@ -372,6 +424,15 @@ import Foundation
                         ? "The nemotronDecision prompt format needs a model whose architectures include "
                             + "NemotronForDecision."
                         : "A Nemotron Decision model needs the nemotronDecision or automatic prompt format."
+                )
+            }
+            let isSenseNovaFormat = format == .senseNovaDecision
+            if isSenseNovaFormat != (loaded.senseNovaDecision != nil) {
+                throw DecisionError.unsupportedOption(
+                    isSenseNovaFormat
+                        ? "The senseNovaDecision prompt format needs a model whose architectures include "
+                            + "SenseNovaDecisionModel."
+                        : "A SenseNova Decision model needs the senseNovaDecision or automatic prompt format."
                 )
             }
             return format
@@ -386,6 +447,8 @@ import Foundation
         /// loads through a factory that knows its `ministral3` model type,
         /// with its `decision.json`, `decision_template.jinja`, and tokenizer files,
         /// and its output projection is replaced so that the model returns hidden states.
+        /// A SenseNova Decision model (`architectures` with `SenseNovaDecisionModel`)
+        /// loads through a factory that gives the Qwen3.5 text model the checkpoint's classifier.
         /// Every other model loads through `MLXLLM`.
         /// The loader depends only on `config.json`, not on ``promptFormat``,
         /// because models with the same directory or the same hub endpoint and model ID share a container.
@@ -418,40 +481,39 @@ import Foundation
                     }
                     let declaresD1LFM2 = D1LFM2Prompt.isD1LFM2Configuration(configuration)
                     let declaresNemotronDecision = NemotronDecisionPrompt.isNemotronDecisionConfiguration(configuration)
+                    let declaresSenseNovaDecision =
+                        SenseNovaDecisionPrompt.isSenseNovaDecisionConfiguration(configuration)
                     let architecture = ModelArchitecture(configuration: configuration)
+
+                    /// Returns the model directory, with the files that mlx-swift-lm's loaders download.
+                    func modelDirectory() async throws -> URL {
+                        if let directory { return directory }
+                        return try await downloader!.download(
+                            id: modelID,
+                            revision: "main",
+                            matching: ["*.safetensors", "*.json", "*.jinja"],
+                            useLatest: false,
+                            progressHandler: { _ in }
+                        )
+                    }
 
                     let container: ModelContainer
                     var nemotronDirectory: URL?
                     if declaresNemotronDecision {
-                        var modelDirectory = directory
-                        if modelDirectory == nil {
-                            modelDirectory = try await downloader!.download(
-                                id: modelID,
-                                revision: "main",
-                                matching: ["*.safetensors", "*.json", "*.jinja"],
-                                useLatest: false,
-                                progressHandler: { _ in }
-                            )
-                        }
+                        let modelDirectory = try await modelDirectory()
                         nemotronDirectory = modelDirectory
                         container = try await nemotronDecisionModelFactory.loadContainer(
-                            from: modelDirectory!,
+                            from: modelDirectory,
+                            using: tokenizerLoader
+                        )
+                    } else if declaresSenseNovaDecision {
+                        container = try await senseNovaDecisionModelFactory.loadContainer(
+                            from: modelDirectory(),
                             using: tokenizerLoader
                         )
                     } else if architecture == .lfm2VL {
-                        var modelDirectory = directory
-                        if modelDirectory == nil {
-                            // These are the files that mlx-swift-lm's loaders download.
-                            modelDirectory = try await downloader!.download(
-                                id: modelID,
-                                revision: "main",
-                                matching: ["*.safetensors", "*.json", "*.jinja"],
-                                useLatest: false,
-                                progressHandler: { _ in }
-                            )
-                        }
                         container = try await VLMModelFactory.shared.loadContainer(
-                            from: modelDirectory!,
+                            from: modelDirectory(),
                             using: tokenizerLoader
                         )
                     } else if let directory {
@@ -467,24 +529,35 @@ import Foundation
                         )
                     }
                     let resourcesDirectory = nemotronDirectory
-                    let nemotronDecision = try await container.perform { context in
+                    let (nemotronDecision, senseNovaDecision) = try await container.perform {
+                        context -> (NemotronDecisionResources?, SenseNovaDecisionResources?) in
+                        if declaresSenseNovaDecision {
+                            let resources = try SenseNovaDecisionResources.convertingWeights(
+                                of: context.model,
+                                modelConfiguration: configuration,
+                                tokenizer: context.tokenizer
+                            )
+                            return (nil, resources)
+                        }
                         // A vision model's vision tower never runs, so it keeps its parameters.
                         convertFloatingPointParametersToFloat32(
                             context.model,
                             under: architecture == .lfm2VL ? "language_model" : nil
                         )
-                        return try resourcesDirectory.map {
+                        let nemotronDecision = try resourcesDirectory.map {
                             try NemotronDecisionResources(
                                 directory: $0,
                                 modelConfiguration: configuration,
                                 model: context.model
                             )
                         }
+                        return (nemotronDecision, nil)
                     }
                     return LoadedModel(
                         container: container,
                         declaresD1LFM2: declaresD1LFM2,
-                        nemotronDecision: nemotronDecision
+                        nemotronDecision: nemotronDecision,
+                        senseNovaDecision: senseNovaDecision
                     )
                 }
             } catch is CancellationError {
@@ -521,6 +594,9 @@ import Foundation
 
         /// The checkpoint files of a Nemotron Decision model, or `nil` for other models.
         var nemotronDecision: NemotronDecisionResources? = nil
+
+        /// The tokenizer and limits of a SenseNova Decision model, or `nil` for other models.
+        var senseNovaDecision: SenseNovaDecisionResources? = nil
     }
 
     /// Converts a model's half-precision parameters to float32,
@@ -543,14 +619,30 @@ import Foundation
     ///   - model: The model.
     ///   - module: The key of the module whose parameters to convert,
     ///     or `nil` to convert every parameter.
-    private func convertFloatingPointParametersToFloat32(_ model: any LanguageModel, under module: String? = nil) {
+    func convertFloatingPointParametersToFloat32(_ model: any LanguageModel, under module: String? = nil) {
         let parameters = model.parameters().flattened().compactMap { key, value -> (String, MLXArray)? in
             if let module, !key.hasPrefix(module + ".") { return nil }
-            return value.dtype == .bfloat16 || value.dtype == .float16 ? (key, value.asType(.float32)) : nil
+            return isHalfPrecision(value) ? (key, value.asType(.float32)) : nil
         }
         guard !parameters.isEmpty else { return }
         model.update(parameters: ModuleParameters.unflattened(parameters))
         eval(model)
+    }
+
+    /// Returns the size that a model's parameters have
+    /// after ``convertFloatingPointParametersToFloat32(_:under:)`` converts all of them, in bytes.
+    ///
+    /// This reads the shapes and types only, so it allocates nothing.
+    func float32ByteCount(of model: any LanguageModel) -> Int {
+        model.parameters().flattened().reduce(0) { count, parameter in
+            let value = parameter.1
+            return count + (isHalfPrecision(value) ? value.size * MemoryLayout<Float>.size : value.nbytes)
+        }
+    }
+
+    /// Returns whether the conversion to float32 changes a parameter.
+    private func isHalfPrecision(_ parameter: MLXArray) -> Bool {
+        parameter.dtype == .bfloat16 || parameter.dtype == .float16
     }
 
     // MARK: - Shared weights
@@ -615,7 +707,7 @@ import Foundation
                 )
                 return
             }
-            guard model.prefixCaching else { return }
+            guard model.prefixCaching, loaded.senseNovaDecision == nil else { return }
             try await loaded.container.perform { context in
                 try self.preparePrefix(for: state, format: format, context: context)
             }
@@ -637,6 +729,15 @@ import Foundation
                     resources: resources,
                     tokenizer: nemotronState.tokenizer(for: container),
                     stateCache: nemotronState,
+                    container: container
+                )
+            }
+
+            if let resources = loaded.senseNovaDecision {
+                return try await SenseNovaDecisionReader.decide(
+                    request,
+                    model: model,
+                    resources: resources,
                     container: container
                 )
             }
@@ -666,7 +767,7 @@ import Foundation
                         return PlannedPrompt(order: order, tokenMap: rendered.tokenGroups, d1Question: rendered)
                     }
                     return Plan(question: question, prompts: prompts)
-                case .automatic, .standard, .nemotronDecision:
+                case .automatic, .standard, .nemotronDecision, .senseNovaDecision:
                     let tokenMap = try TokenScoring.tokenMap(for: labels, index: index, encode: encode)
                     let prompts = rotations.map { PlannedPrompt(order: $0, tokenMap: tokenMap, d1Question: nil) }
                     return Plan(question: question, prompts: prompts)

@@ -31,6 +31,14 @@ struct PythonJSONTests {
         )
     }
 
+    /// Python's `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`.
+    @Test func formWithoutSpacesMatchesPythonSeparators() {
+        #expect(
+            PythonJSON.encodeWithoutSpaces(["b": [1, ["c": [], "d": .null]], "a": "x, y: z"])
+                == #"{"a":"x, y: z","b":[1,{"c":[],"d":null}]}"#
+        )
+    }
+
     /// Python's `json.dumps(value, ensure_ascii=False)`
     /// separates items with `", "` and keys from values with `": "`.
     @Test func compactFormMatchesPythonDefaults() {

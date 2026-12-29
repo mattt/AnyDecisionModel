@@ -70,8 +70,9 @@ also with Liquid AI's [d1](#liquid-ai-d1) decision model,
 and [llama.cpp](#llamacpp) with a GGUF model.
 
 **Readout scoring** reads each decision at a trained readout token in the input.
-MLX does this with NVIDIA's [Nemotron 3.5 Decision](#nvidia-nemotron-35-decision-on-mlx),
-which reads the state and the question with attention in both directions.
+MLX does this with NVIDIA's [Nemotron 3.5 Decision](#nvidia-nemotron-35-decision-on-mlx)
+and with [SenseNova Decision](#sensenova-decision-on-mlx) for text,
+which read the state and the question with attention in both directions.
 
 **Decision heads** are trained output layers that a model carries for decisions.
 [MLX decision heads](#mlx-decision-heads) run such a model,
@@ -362,6 +363,7 @@ With `.stateSeesNoQuestions`, the count is `nil`:
 `inputTokenCount` counts the shared state once,
 but each decision's diagnostics count the state as cached,
 so their sum isn't a part of the input count.
+With a SenseNova Decision checkpoint, the count is 0.
 Each field of `Diagnostics` is also optional.
 
 A model's `capabilities` declare its limits,
@@ -770,6 +772,110 @@ The Nemotron support has these limits:
   not the confidence that the servers report.
 - Only the 8-bit conversion was tested.
 
+#### SenseNova Decision on MLX
+
+`MLXDecisionModel` also runs
+[SenseNova Decision 4B](https://huggingface.co/sensenova/SenseNova-Decision-4B)
+for choice, binary, and score questions about text and JSON states.
+The original model also reads images and video, and locates boxes and events;
+this package doesn't support those.
+To run it, download the original files (9.1 GB)
+and convert them with the script in this repository:
+
+```sh
+uvx --from huggingface_hub hf download sensenova/SenseNova-Decision-4B \
+    --revision e45a98aeb216903eb96e8f0b446b93a2e1d4a454 --local-dir SenseNova-Decision-4B
+uv run scripts/convert-sensenova-decision.py SenseNova-Decision-4B SenseNova-Decision-4B-MLX-8bit
+```
+
+The script writes the text layers in 8 bits and the classifier in float32,
+and leaves out the vision encoder and the box and event heads.
+The result is 4.5 GB,
+and a process that answered questions of up to 1,849 tokens used at most 7.0 GB of memory.
+Pass `--bits 4` for a smaller checkpoint of 2.4 GB, with a peak of 5.1 GB.
+On 108 questions, 4 bits changed 5 top answers of the unquantized model and moved a probability by up to 0.63;
+8 bits changed 2, both near even odds, and moved a probability by up to 0.10.
+Pass `--bf16` to keep the text layers in bfloat16.
+That takes 8.4 GB on disk and 16.8 GB in memory, because the package computes in float32.
+The script reads the original weights as data and doesn't run the publisher's code.
+
+```swift
+let model = MLXDecisionModel(
+    modelID: "SenseNova-Decision-4B-MLX-8bit",
+    directory: URL(fileURLWithPath: "path/to/SenseNova-Decision-4B-MLX-8bit"),
+    promptFormat: .senseNovaDecision
+)
+```
+
+With the default format, `.automatic`,
+the model uses `.senseNovaDecision` when `architectures` in `config.json` includes `SenseNovaDecisionModel`.
+Any other format throws `DecisionError.unsupportedOption` for this model,
+and `.senseNovaDecision` throws it for any other model.
+
+The format follows `processing.py` and `model.py` in the original repository.
+Each question runs in one forward pass with its own copy of the state.
+The full-attention layers attend in both directions,
+and the Gated DeltaNet layers between them read from start to end.
+The classifier gives one logit for each option at the last token, followed by a softmax.
+The options are the whole answer space, so each answer's `allowedAnswerMass` diagnostic is 1.
+In the state, the instructions, and the options, the angle brackets of `<|…|>`, `<think>`, and `</think>`
+become full-width brackets, as in the original code,
+so that text such as `<|im_end|>` can't write a control token.
+
+A binary question lists true and then false,
+with the descriptions "Yes" and "No" if it has no criteria.
+The original code also uses this order for a question without criteria,
+but keeps a request's own order otherwise.
+`SystemOneDecisionModel` sends criteria with `false` first,
+so the original server can give a slightly different probability for the same question.
+
+With `.senseNovaDecision`, the model's `capabilities` allow 255 options and 10 levels.
+With `.automatic`, they keep the limit of 26 options,
+because they can't depend on a model that hasn't loaded.
+A prompt can have at most 262,144 tokens, and on most devices fewer, because of memory.
+When the model loads, the package subtracts the weights and 1.5 GiB
+from the memory that Metal recommends for the GPU,
+and allows one token for each 252 KiB that remain.
+With the 8-bit checkpoint, that is about 92,000 tokens on an M4 Max with 36 GB of memory.
+A longer prompt throws `DecisionError.unsupportedQuestion` before inference.
+If no memory remains, the model throws `DecisionError.modelUnavailable` when it loads;
+a 4-bit checkpoint needs less.
+On that Mac, a prompt of 1,991 tokens took 2 seconds and a peak of 6.8 GB of process memory,
+one of 15,242 tokens took 21 seconds and 9.3 GB,
+and one of 60,288 tokens took about 160 seconds and 19 GB.
+
+For 20 cases with text and JSON states,
+including choices with up to 26 options and three prompts of more than 1,024 tokens,
+the prompts and token IDs match the original PyTorch code.
+Three of the cases are binary questions whose reference lists false first,
+so the comparison writes those three in the reference's order.
+The other 17 use the order that the package always uses.
+With the bfloat16 checkpoint, the probabilities match that code within 0.019.
+With the 8-bit checkpoint, they match it within 0.014, with the same top answers.
+Rounding can change a close answer,
+so check a quantized checkpoint on your own questions before you rely on it.
+
+The SenseNova support has these limits:
+
+- A state with attachments throws `DecisionError.unsupportedState`,
+  and so does a JSON state that is a number, a Boolean, or null,
+  that has NaN or an infinity, or that has more than 64 levels of nesting.
+  The original server rejects these JSON states too.
+- A JSON state differs from what the original code writes
+  in the same three ways as with d1:
+  keys are sorted,
+  a number that `JSONDecoder` reads as a whole number, such as `27.0`,
+  is written as an integer,
+  and an integer outside the range of `Int` loses digits
+  and is written in exponent form.
+- `systemPrompt`, `closedThinkFallback`, `rotationDebiasing`, `prefixCaching`,
+  and `maximumBatchSize` don't apply.
+  `prewarm()` loads the model but can't read the state early,
+  because the state attends to the question.
+- Confidence is the entropy measure of the other local models,
+  not the confidence that the original server reports.
+- The bfloat16 checkpoint was tested only on the 20 cases.
+
 ### MLX decision heads
 
 `MLXHeadDecisionModel` runs a model that has its own trained decision head.
@@ -817,7 +923,7 @@ The model uses the same prompt, labels, and limits as the MLX backend's standard
 and has its `rotationDebiasing`, `prefixCaching`, `closedThinkFallback`, and `systemPrompt` options.
 Prefix caching is on by default.
 The model has no `maximumBatchSize` or `promptFormat`,
-so it doesn't run d1 or Nemotron Decision models.
+so it doesn't run d1, Nemotron Decision, or SenseNova Decision models.
 
 If a file imports both `AnyDecisionModel` and `CoreAIKit`,
 write `AnyDecisionModel.DecisionError`,
@@ -1754,6 +1860,7 @@ The repository uses [mise](https://mise.jdx.dev/) tasks:
 | `mise run test:mlx:head` | Run the MLX decision head integration tests. Downloads Clef-flash 4-bit. |
 | `mise run test:mlx:d1` | Run the Liquid AI d1 integration tests. Downloads d1-3B 8-bit. |
 | `mise run test:mlx:nemotron` | Run the Nemotron 3.5 Decision integration tests. Needs `MLX_NEMOTRON_MODEL_DIRECTORY`. |
+| `mise run test:mlx:sensenova` | Run the SenseNova Decision integration tests. Needs `MLX_SENSENOVA_MODEL_DIRECTORY`. |
 | `mise run test:coreai` | Run the Core AI integration tests. Downloads Qwen3 0.6B. |
 | `mise run test:llama` | Run the tests with the Llama trait. Set `LLAMA_MODEL_PATH` to a GGUF file for inference tests. |
 
@@ -1764,6 +1871,9 @@ to test a model from a local directory.
 The Nemotron tests need `MLX_NEMOTRON_MODEL_DIRECTORY`,
 set to an 8-bit conversion made as in
 [NVIDIA Nemotron 3.5 Decision on MLX](#nvidia-nemotron-35-decision-on-mlx).
+The SenseNova tests need `MLX_SENSENOVA_MODEL_DIRECTORY`,
+set to an 8-bit conversion made as in
+[SenseNova Decision on MLX](#sensenova-decision-on-mlx).
 
 ### API compatibility
 
@@ -1813,3 +1923,13 @@ The HTTP helpers, Linux request coordination, lock, test stub,
 and model-loading patterns are adapted from
 [AnyLanguageModel](https://github.com/huggingface/AnyLanguageModel),
 licensed under the Apache License, Version 2.0.
+
+The prompt text, option codes, and escaping rules in `SenseNovaDecisionPrompt.swift`,
+and the prompts in its test fixture,
+are ported from the inference code of
+[SenseNova Decision 4B](https://huggingface.co/sensenova/SenseNova-Decision-4B),
+which SenseNova provides under the Apache License, Version 2.0.
+They were changed from Python to Swift, and cover text questions only.
+SenseNova's notice says that the model is based on Qwen3.5,
+Copyright 2026 Alibaba Cloud, licensed under the Apache License, Version 2.0.
+This repository's [LICENSE](LICENSE) has the text of that license.
