@@ -118,7 +118,8 @@ import Foundation
         /// No limit on the cache.
         ///
         /// The cache can grow to most of the device's memory,
-        /// and removing a model doesn't free MLX's cached buffers.
+        /// and removing a model doesn't free MLX's cached buffers,
+        /// unless another configuration with the same idle limit does, as ``clearCacheOnEviction`` describes.
         /// After one request with this configuration,
         /// the idle limit stays off for the life of the process.
         public static var unconstrained: GPUMemoryConfiguration {

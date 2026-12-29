@@ -536,7 +536,8 @@ and the idle limit applies after the last one ends.
 The default, `.automatic`, has an active limit of 128 to 768 MB,
 depending on the memory of the device, and an idle limit of 50 MB.
 `.unconstrained` turns the limit off.
-The limit doesn't include the weights or the arrays that a request is using.
+The limit doesn't include the weights or the arrays that a request is using,
+and MLX can exceed it by one buffer.
 
 When the last request or prewarm ends,
 the models free all of MLX's cached buffers in the process
