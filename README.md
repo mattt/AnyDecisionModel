@@ -515,6 +515,48 @@ so that prefix caching and batching don't change the rounding of results.
 This makes Qwen3 4B 4-bit 11% larger
 and doubles the size of an unquantized half-precision model.
 
+#### GPU memory
+
+MLX keeps freed GPU buffers in a cache for reuse.
+Its own limit on that cache is close to the memory of the device,
+so prompts of many different lengths can fill it with several times the size of the model.
+`MLXDecisionModel` and `MLXHeadDecisionModel` set a lower limit by default,
+and `gpuMemory:` changes it:
+
+```swift
+let limit = 256 * 1024 * 1024
+let model = MLXDecisionModel(
+    modelID: "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+    gpuMemory: .init(activeCacheLimit: limit, idleCacheLimit: limit)
+)
+```
+
+The active limit applies while a request or a prewarm is in progress,
+and the idle limit applies after the last one ends.
+The default, `.automatic`, has an active limit of 128 to 768 MB,
+depending on the memory of the device, and an idle limit of 50 MB.
+`.unconstrained` turns the limit off.
+The limit doesn't include the weights or the arrays that a request is using.
+
+If the idle limit is lower than the active limit,
+and the cache is larger than the idle limit when the last request ends,
+the models free all of MLX's cached buffers in the process.
+Removing a model from the shared cache also frees them,
+unless `clearCacheOnEviction` is `false`, as it is in `.unconstrained`.
+If a request is in progress, that happens when the last one ends.
+
+The limit, `MLX.Memory.cacheLimit`, is one setting for the whole process.
+When models have different configurations,
+the largest active limit of the requests in progress applies,
+and the idle limit is the largest of every configuration that the process has used.
+The models don't read the limit before they change it, and they don't restore an earlier value.
+If your app or another MLX package, such as AnyLanguageModel, also sets the limit,
+the last value written applies until the next change:
+your value lasts until a request or a prewarm starts or ends,
+and a value set during a request replaces the active limit.
+To keep one limit, give every model in each package the same value for both limits,
+and don't set `MLX.Memory.cacheLimit` yourself.
+
 #### Liquid AI d1
 
 `MLXDecisionModel` also runs Liquid AI's
@@ -746,6 +788,7 @@ but a JSON state can differ from what it writes in the two numeric ways listed f
 A prompt can have at most 16,384 tokens;
 a longer prompt throws `DecisionError.unsupportedQuestion` before inference.
 Prefix caching is on by default.
+The `gpuMemory:` parameter limits MLX's buffer cache, as [GPU memory](#gpu-memory) describes.
 
 ### Core AI
 
