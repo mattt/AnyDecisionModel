@@ -70,6 +70,13 @@ import Foundation
         /// Cached and uncached probabilities can differ slightly through rounding.
         public var prefixCaching: Bool
 
+        /// The limits on MLX's cache of GPU buffers while the model works and while it is idle.
+        ///
+        /// It defaults to ``GPUMemoryConfiguration/automatic``.
+        /// The limit is one setting for the whole process.
+        /// See ``GPUMemoryConfiguration`` for when the model changes it.
+        public let gpuMemory: GPUMemoryConfiguration
+
         /// Creates an MLX decision model with a decision head.
         ///
         /// - Parameters:
@@ -80,13 +87,16 @@ import Foundation
         ///   - head: The format of the model's decision head.
         ///   - calibration: A calibration for answer probabilities. Pass `nil` for raw probabilities.
         ///   - prefixCaching: Whether sessions reuse a cache for the prompt prefix that contains the state.
+        ///   - gpuMemory: The limits on MLX's cache of GPU buffers, which the whole process shares.
+        ///     Defaults to ``GPUMemoryConfiguration/automatic``.
         public init(
             modelID: String,
             hub: HubClient? = nil,
             directory: URL? = nil,
             head: Head,
             calibration: Calibration? = nil,
-            prefixCaching: Bool = true
+            prefixCaching: Bool = true,
+            gpuMemory: GPUMemoryConfiguration = .automatic
         ) {
             self.modelID = modelID
             self.hub = hub
@@ -94,6 +104,7 @@ import Foundation
             self.head = head
             self.calibration = calibration
             self.prefixCaching = prefixCaching
+            self.gpuMemory = gpuMemory
         }
 
         /// The limits of the model's requests.
@@ -124,13 +135,20 @@ import Foundation
         ///
         /// Requests in progress keep the weights until they finish.
         /// A session's next request loads the weights again.
+        ///
+        /// This also sets the idle limit on MLX's cache and can free its buffers,
+        /// as ``GPUMemoryConfiguration`` describes.
         public func removeFromCache() {
             loadCache.remove(cacheKey)
+            GPUMemoryManager.shared.evict()
         }
 
         /// Removes all MLX head decision models from the shared cache.
+        ///
+        /// Like ``removeFromCache()``, this can free the buffers in MLX's cache.
         public static func removeAllFromCache() {
             loadCache.removeAll()
+            GPUMemoryManager.shared.evict()
         }
 
         var cacheKey: String {
@@ -273,14 +291,16 @@ import Foundation
         var hidden: MLXArray?
     }
 
-    private final class HeadDecisionExecutor<Head: DecisionHead>: DecisionModelExecutor {
+    final class HeadDecisionExecutor<Head: DecisionHead>: DecisionModelExecutor {
         let model: MLXHeadDecisionModel
+        private let memoryManager: GPUMemoryManager
         private let prefix = HeadPrefixCache()
         private let tokenizer = Locked<(any MLXLMCommon.Tokenizer)?>(nil)
         private let prefixTokens = Locked<(state: DecisionState, tokens: [Int])?>(nil)
 
-        init(model: MLXHeadDecisionModel) {
+        init(model: MLXHeadDecisionModel, memoryManager: GPUMemoryManager = .shared) {
             self.model = model
+            self.memoryManager = memoryManager
         }
 
         private struct Row: Sendable {
@@ -290,6 +310,15 @@ import Foundation
         }
 
         func prewarm(for state: DecisionState) async throws {
+            try await memoryManager.withScope(model.gpuMemory) { try await fillCache(for: state) }
+        }
+
+        func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response {
+            try await memoryManager.withScope(model.gpuMemory) { try await answer(request) }
+        }
+
+        /// Loads the model and fills the session's prefix cache for a state, if prefix caching is on.
+        private func fillCache(for state: DecisionState) async throws {
             let loaded = try await model.load(Head.self)
             guard model.prefixCaching else { return }
             let tokens = try await prefixTokens(for: state, container: loaded.container)
@@ -300,7 +329,8 @@ import Foundation
             }
         }
 
-        func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response {
+        /// Loads the model and answers a request.
+        private func answer(_ request: DecisionRequest) async throws -> DecisionSession.Response {
             let questions = request.questions
             let state = request.state
             let loaded = try await model.load(Head.self)
