@@ -58,13 +58,14 @@ import Foundation
             _ operation: () async throws -> T
         ) async rethrows -> T {
             let id = UUID()
-            update { state in
+            state.withLock { state in
                 state.configurations.insert(configuration)
                 state.activeScopes[id] = configuration
+                writeCacheLimit(of: state)
             }
             // The operation has released the weights that it held when the scope ends,
-            // so a pending eviction also frees their buffers.
-            defer { update { $0.activeScopes[id] = nil } }
+            // so a pending eviction can also free their buffers.
+            defer { endScope(id) }
             return try await operation()
         }
 
@@ -72,32 +73,67 @@ import Foundation
         ///
         /// Call this after a model is removed from its shared cache.
         /// Before the first scope, it does nothing, because no model has used MLX.
+        /// During a scope, it only records the eviction,
+        /// so that a limit that other code set during a request stays until a scope starts or ends.
         func evict() {
-            update { state in
-                state.isEvictionPending = !state.configurations.isEmpty
+            let clearsCache = state.withLock { state in
+                guard !state.configurations.isEmpty else { return false }
+                guard state.activeScopes.isEmpty else {
+                    state.isEvictionPending = true
+                    return false
+                }
+                writeCacheLimit(of: state)
+                return state.clearsCacheOnEviction
+            }
+            if clearsCache { freeCache() }
+        }
+
+        /// What to do with the cache when a scope ends.
+        private enum Cleanup {
+            case none
+            /// Free the cache if it is larger than a limit.
+            case freeIfLarger(than: Int)
+            case free
+        }
+
+        private func endScope(_ id: UUID) {
+            let cleanup = state.withLock { state -> Cleanup in
+                let previousLimit = state.cacheLimit
+                state.activeScopes[id] = nil
+                writeCacheLimit(of: state)
+                guard state.activeScopes.isEmpty, let previousLimit, let idleCacheLimit = state.idleCacheLimit
+                else { return .none }
+                defer { state.isEvictionPending = false }
+                if state.isEvictionPending, state.clearsCacheOnEviction { return .free }
+                // MLX applies a lower limit only when it next allocates, which an idle process might never do.
+                // Without a lower limit, leave the cache alone: MLX lets it exceed its limit by one buffer.
+                return idleCacheLimit < previousLimit ? .freeIfLarger(than: idleCacheLimit) : .none
+            }
+            switch cleanup {
+            case .none: break
+            case .freeIfLarger(let limit):
+                // MLX reads this size without its allocator's lock, so the value can be out of date.
+                // The worst result is to free the cache once too often or once too seldom.
+                if cacheMemory() > limit { freeCache() }
+            case .free: freeCache()
             }
         }
 
-        /// Changes the state, and applies the limit and any eviction that follow from it.
-        private func update(_ change: (inout State) -> Void) {
-            // The largest size that the cache can keep, or `nil` to leave the cache to MLX.
-            let maximumCacheMemory: Int? = state.withLock { state in
-                let previousLimit = state.cacheLimit
-                change(&state)
-                // Set the limit under the lock, so that two changes can't apply their limits in the wrong order.
-                if let limit = state.cacheLimit { setCacheLimit(limit) }
-                guard state.activeScopes.isEmpty, let previousLimit, let idleCacheLimit = state.idleCacheLimit
-                else { return nil }
-                defer { state.isEvictionPending = false }
-                if state.isEvictionPending, state.clearsCacheOnEviction { return 0 }
-                // MLX applies a lower limit only when it next allocates, which an idle process might never do.
-                // Without a lower limit, leave the cache alone: MLX lets it exceed its limit by one buffer.
-                return idleCacheLimit < previousLimit ? idleCacheLimit : nil
-            }
-            guard let maximumCacheMemory, cacheMemory() > maximumCacheMemory else { return }
-            // MLX has no function that frees a part of the cache, so this frees all of it.
-            // Clearing the cache waits for evaluations in progress, so it runs after the lock.
-            // A scope that starts in the meantime loses only buffers that it could have reused.
+        /// Sets the limit that applies now.
+        ///
+        /// Call this under the lock, so that two changes can't apply their limits in the wrong order.
+        private func writeCacheLimit(of state: State) {
+            guard let limit = state.cacheLimit else { return }
+            setCacheLimit(limit)
+        }
+
+        /// Frees all of MLX's cached buffers, because MLX has no function that frees a part of them.
+        ///
+        /// Call this without the lock, because it waits for other calls that evaluate arrays.
+        /// It doesn't wait for the GPU to finish work that is already submitted,
+        /// so buffers that this work releases later can return to the cache, within the limit.
+        /// A scope that starts in the meantime loses only buffers that it could have reused.
+        private func freeCache() {
             clearCache()
         }
     }

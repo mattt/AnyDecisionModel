@@ -191,23 +191,34 @@ import Testing
             #expect(recording.calls == [.limit(100), .limit(10), .limit(10), .clear])
         }
 
+        /// A removal during work doesn't write the limit, because an app can set its own during a request.
         @Test func evictionDuringWorkWaitsForTheLastScope() async throws {
             let (first, second) = (Gate(), Gate())
             let one = await startScope(small, until: first)
             let two = await startScope(small, until: second)
             manager.evict()
+            #expect(recording.calls == [.limit(100), .limit(100)])
+
             await first.open()
             try await one.value
-            #expect(!recording.calls.contains(.clear))
-            #expect(recording.calls.last == .limit(100))
+            #expect(recording.calls == [.limit(100), .limit(100), .limit(100)])
 
             await second.open()
             try await two.value
-            #expect(recording.calls.suffix(2) == [.limit(10), .clear])
+            #expect(recording.calls == [.limit(100), .limit(100), .limit(100), .limit(10), .clear])
 
             // The eviction happens once.
             await manager.withScope(small) {}
-            #expect(recording.calls.filter { $0 == .clear }.count == 1)
+            #expect(recording.calls.dropFirst(5) == [.limit(100), .limit(10)])
+        }
+
+        /// The size that MLX reports can be out of date, so an eviction doesn't depend on it.
+        @Test func evictionClearsTheCacheWhateverItsSize() async {
+            let recording = RecordingManager(cacheMemory: 0)
+            await recording.manager.withScope(small) { recording.manager.evict() }
+            #expect(recording.calls == [.limit(100), .limit(10), .clear])
+            recording.manager.evict()
+            #expect(recording.calls.dropFirst(3) == [.limit(10), .clear])
         }
 
         @Test func evictionBeforeAnyWorkDoesNothing() async {
@@ -225,17 +236,30 @@ import Testing
             #expect(!recording.calls.contains(.clear))
         }
 
-        /// With equal idle limits, the result doesn't depend on the order of a set.
-        @Test func evictionClearsTheCacheIfAnyTiedConfigurationDoes() async {
-            var keepsCache = small
-            keepsCache.clearCacheOnEviction = false
-            await manager.withScope(keepsCache) {}
+        /// With equal idle limits, the result doesn't depend on which configuration came first.
+        @Test(arguments: [false, true])
+        func evictionClearsTheCacheIfAnyTiedConfigurationDoes(clearsFirst: Bool) async {
+            for clears in [clearsFirst, !clearsFirst] {
+                let configuration = GPUMemoryConfiguration(
+                    activeCacheLimit: 100,
+                    idleCacheLimit: 10,
+                    clearCacheOnEviction: clears
+                )
+                await manager.withScope(configuration) {}
+            }
             manager.evict()
-            #expect(!recording.calls.contains(.clear))
+            #expect(recording.calls == [.limit(100), .limit(10), .limit(100), .limit(10), .limit(10), .clear])
+        }
 
-            await manager.withScope(small) {}
+        @Test func evictionKeepsTheCacheIfNoConfigurationClearsIt() async {
+            let configuration = GPUMemoryConfiguration(
+                activeCacheLimit: 100,
+                idleCacheLimit: 10,
+                clearCacheOnEviction: false
+            )
+            await manager.withScope(configuration) {}
             manager.evict()
-            #expect(recording.calls.last == .clear)
+            #expect(recording.calls == [.limit(100), .limit(10), .limit(10)])
         }
 
         /// Limits that were set outside the lock could apply in the wrong order.

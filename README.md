@@ -543,7 +543,10 @@ and the cache is larger than the idle limit when the last request ends,
 the models free all of MLX's cached buffers in the process.
 Removing a model from the shared cache also frees them,
 unless `clearCacheOnEviction` is `false`, as it is in `.unconstrained`.
-If a request is in progress, that happens when the last one ends.
+If a request or a prewarm is in progress, that happens when the last one ends.
+The configuration with the largest idle limit of all that the process has used decides this,
+not the configuration of the removed model.
+If several have that limit, `true` in any of them frees the buffers.
 
 The limit, `MLX.Memory.cacheLimit`, is one setting for the whole process.
 When models have different configurations,
@@ -553,6 +556,7 @@ The models don't read the limit before they change it, and they don't restore an
 If your app or another MLX package, such as AnyLanguageModel, also sets the limit,
 the last value written applies until the next change:
 your value lasts until a request or a prewarm starts or ends,
+or until you remove a model while none is in progress,
 and a value set during a request replaces the active limit.
 To keep one limit, give every model in each package the same value for both limits,
 and don't set `MLX.Memory.cacheLimit` yourself.

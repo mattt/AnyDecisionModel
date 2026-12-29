@@ -34,9 +34,12 @@ import Foundation
     ///   MLX applies a lower limit only at its next allocation,
     ///   so if the idle limit is lower than the active limit and the cache is larger than the idle limit,
     ///   they also free all of MLX's cached buffers in the process.
-    /// - When you remove a model from the shared cache, they set the idle limit
-    ///   and, if ``clearCacheOnEviction`` is `true`, free all of MLX's cached buffers in the process.
-    ///   If a request or a prewarm is in progress, this happens when the last one ends.
+    /// - When you remove a model from the shared cache while no request or prewarm is in progress,
+    ///   they set the idle limit and, if ``clearCacheOnEviction`` is `true`,
+    ///   free all of MLX's cached buffers in the process.
+    ///   During a request or a prewarm, a removal doesn't change the limit.
+    ///   The buffers are freed when the last one ends.
+    ///   Before the first request or prewarm, a removal does neither.
     ///
     /// The idle limit is the largest ``idleCacheLimit`` of all configurations
     /// that requests and prewarms in the process have used.
@@ -68,8 +71,10 @@ import Foundation
 
         /// Whether removing a model from the shared cache also frees MLX's cached buffers.
         ///
-        /// The value that applies comes from the configuration with the largest ``idleCacheLimit``.
-        /// If several configurations have that limit, the buffers are freed if any of them is `true`.
+        /// The removed model's configuration doesn't decide this.
+        /// The value comes from the configuration with the largest ``idleCacheLimit``
+        /// of all configurations that requests and prewarms in the process have used.
+        /// If several configurations have that limit, the buffers are freed if the value is `true` in any of them.
         public var clearCacheOnEviction: Bool
 
         /// Creates a memory configuration.
