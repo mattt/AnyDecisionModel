@@ -221,6 +221,13 @@ import Foundation
         /// and ``PromptFormat/standard`` for other models.
         public var promptFormat: PromptFormat
 
+        /// The limits on MLX's cache of GPU buffers while the model works and while it is idle.
+        ///
+        /// It defaults to ``GPUMemoryConfiguration/automatic``.
+        /// The limit is one setting for the whole process.
+        /// See ``GPUMemoryConfiguration`` for when the model changes it.
+        public let gpuMemory: GPUMemoryConfiguration
+
         /// Creates an MLX decision model.
         ///
         /// - Parameters:
@@ -241,6 +248,8 @@ import Foundation
         ///     Defaults to ``defaultMaximumBatchSize``.
         ///   - promptFormat: How the model writes prompts and reads answers.
         ///     Defaults to ``PromptFormat/automatic``.
+        ///   - gpuMemory: The limits on MLX's cache of GPU buffers, which the whole process shares.
+        ///     Defaults to ``GPUMemoryConfiguration/automatic``.
         public init(
             modelID: String,
             hub: HubClient? = nil,
@@ -251,7 +260,8 @@ import Foundation
             closedThinkFallback: Bool = false,
             systemPrompt: String = MLXDecisionModel.defaultSystemPrompt,
             maximumBatchSize: Int = MLXDecisionModel.defaultMaximumBatchSize,
-            promptFormat: PromptFormat = .automatic
+            promptFormat: PromptFormat = .automatic,
+            gpuMemory: GPUMemoryConfiguration = .automatic
         ) {
             self.modelID = modelID
             self.hub = hub
@@ -271,6 +281,7 @@ import Foundation
             self.systemPrompt = systemPrompt
             self.maximumBatchSize = max(1, maximumBatchSize)
             self.promptFormat = promptFormat
+            self.gpuMemory = gpuMemory
         }
 
         /// The limits of the model's requests.
@@ -312,15 +323,22 @@ import Foundation
         /// A session's next request loads the weights again.
         /// Sessions of a Nemotron Decision model drop their state's keys and values,
         /// and a state that a request filled before the removal isn't kept.
+        ///
+        /// This also sets the idle limit on MLX's cache and can free its buffers,
+        /// as ``GPUMemoryConfiguration`` describes.
         public func removeFromCache() {
             containerCache.remove(cacheKey)
             NemotronDecisionStateCache.clearAll(forModelKey: cacheKey)
+            GPUMemoryManager.shared.evict()
         }
 
         /// Removes all MLX decision models from the shared cache.
+        ///
+        /// Like ``removeFromCache()``, this can free the buffers in MLX's cache.
         public static func removeAllFromCache() {
             containerCache.removeAll()
             NemotronDecisionStateCache.clearAll(forModelKey: nil)
+            GPUMemoryManager.shared.evict()
         }
 
         /// Returns the format that applies to a loaded model.
@@ -556,6 +574,7 @@ import Foundation
 
     final class MLXDecisionExecutor: DecisionModelExecutor {
         let model: MLXDecisionModel
+        private let memoryManager: GPUMemoryManager
         private let prefix = PrefixCache()
         private let tokenizer = Locked<(any MLXLMCommon.Tokenizer)?>(nil)
 
@@ -566,12 +585,22 @@ import Foundation
         /// The number of tokens evaluated per forward pass when filling a cache.
         private let prefillStepSize = 512
 
-        init(model: MLXDecisionModel) {
+        init(model: MLXDecisionModel, memoryManager: GPUMemoryManager = .shared) {
             self.model = model
+            self.memoryManager = memoryManager
             self.nemotronState = NemotronDecisionStateCache(modelKey: model.cacheKey)
         }
 
         func prewarm(for state: DecisionState) async throws {
+            try await memoryManager.withScope(model.gpuMemory) { try await fillCache(for: state) }
+        }
+
+        func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response {
+            try await memoryManager.withScope(model.gpuMemory) { try await answer(request) }
+        }
+
+        /// Loads the model and fills the session's cache for a state, if the session keeps one.
+        private func fillCache(for state: DecisionState) async throws {
             let loaded = try await model.loadModel()
             let format = try model.resolvedFormat(for: loaded)
             if case .nemotronDecision(let layout) = format, let resources = loaded.nemotronDecision {
@@ -592,7 +621,8 @@ import Foundation
             }
         }
 
-        func decide(_ request: DecisionRequest) async throws -> DecisionSession.Response {
+        /// Loads the model and answers a request, in the format that applies to the model.
+        private func answer(_ request: DecisionRequest) async throws -> DecisionSession.Response {
             let questions = request.questions
             let state = request.state
             let loaded = try await model.loadModel()
