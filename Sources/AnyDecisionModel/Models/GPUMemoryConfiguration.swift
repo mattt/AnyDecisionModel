@@ -53,15 +53,17 @@ import Foundation
     /// To keep one limit, use the same value for both limits of every model in each package,
     /// and don't set `MLX.Memory.cacheLimit` in other code.
     public struct GPUMemoryConfiguration: Hashable, Sendable {
-        /// The largest size of the cache, in bytes, while a request or a prewarm is in progress.
+        /// The limit on the size of the cache, in bytes, while a request or a prewarm is in progress.
         ///
+        /// MLX can exceed the limit by one buffer.
         /// Values less than 0 are clamped to 0, which turns the cache off.
         public var activeCacheLimit: Int {
             didSet { activeCacheLimit = max(0, activeCacheLimit) }
         }
 
-        /// The largest size of the cache, in bytes, while no request or prewarm is in progress.
+        /// The limit on the size of the cache, in bytes, while no request or prewarm is in progress.
         ///
+        /// MLX can exceed the limit by one buffer.
         /// With a value less than ``activeCacheLimit``,
         /// the next request can start with an empty cache and allocate its buffers again.
         /// Values less than 0 are clamped to 0, which turns the cache off.
@@ -80,9 +82,9 @@ import Foundation
         /// Creates a memory configuration.
         ///
         /// - Parameters:
-        ///   - activeCacheLimit: The largest size of the cache, in bytes,
+        ///   - activeCacheLimit: The limit on the size of the cache, in bytes,
         ///     while a request or a prewarm is in progress.
-        ///   - idleCacheLimit: The largest size of the cache, in bytes,
+        ///   - idleCacheLimit: The limit on the size of the cache, in bytes,
         ///     while no request or prewarm is in progress.
         ///   - clearCacheOnEviction: Whether removing a model from the shared cache
         ///     also frees MLX's cached buffers.
