@@ -779,30 +779,41 @@ The Nemotron support has these limits:
 for choice, binary, and score questions about text and JSON states.
 The original model also reads images and video, and locates boxes and events;
 this package doesn't support those.
-To run it, download the original files (9.1 GB)
+
+```swift
+let model = MLXDecisionModel(
+    modelID: "mattt/SenseNova-Decision-4B-MLX-8bit",
+    promptFormat: .senseNovaDecision
+)
+```
+
+[`mattt/SenseNova-Decision-4B-MLX-8bit`](https://huggingface.co/mattt/SenseNova-Decision-4B-MLX-8bit)
+is 4.5 GB.
+It has the text layers in 8 bits and the classifier in float32,
+without the vision encoder and the box and event heads.
+A process that answered questions of up to 1,849 tokens used at most 7.0 GB of memory.
+
+For other weights, download the original files (9.1 GB)
 and convert them with the script in this repository:
 
 ```sh
 uvx --from huggingface_hub hf download sensenova/SenseNova-Decision-4B \
     --revision e45a98aeb216903eb96e8f0b446b93a2e1d4a454 --local-dir SenseNova-Decision-4B
-uv run scripts/convert-sensenova-decision.py SenseNova-Decision-4B SenseNova-Decision-4B-MLX-8bit
+uv run scripts/convert-sensenova-decision.py SenseNova-Decision-4B SenseNova-Decision-4B-MLX-4bit --bits 4
 ```
 
-The script writes the text layers in 8 bits and the classifier in float32,
-and leaves out the vision encoder and the box and event heads.
-The result is 4.5 GB,
-and a process that answered questions of up to 1,849 tokens used at most 7.0 GB of memory.
-Pass `--bits 4` for a smaller checkpoint of 2.4 GB, with a peak of 5.1 GB.
+With `--bits 4`, the checkpoint is 2.4 GB, with a peak of 5.1 GB of memory.
 On 108 questions, 4 bits changed 5 top answers of the unquantized model and moved a probability by up to 0.63;
 8 bits changed 2, both near even odds, and moved a probability by up to 0.10.
-Pass `--bf16` to keep the text layers in bfloat16.
+Pass `--bf16` instead to keep the text layers in bfloat16.
 That takes 8.4 GB on disk and 16.8 GB in memory, because the package computes in float32.
 The script reads the original weights as data and doesn't run the publisher's code.
+To load a converted checkpoint, pass its folder as `directory`:
 
 ```swift
 let model = MLXDecisionModel(
-    modelID: "SenseNova-Decision-4B-MLX-8bit",
-    directory: URL(fileURLWithPath: "path/to/SenseNova-Decision-4B-MLX-8bit"),
+    modelID: "SenseNova-Decision-4B-MLX-4bit",
+    directory: URL(fileURLWithPath: "path/to/SenseNova-Decision-4B-MLX-4bit"),
     promptFormat: .senseNovaDecision
 )
 ```
