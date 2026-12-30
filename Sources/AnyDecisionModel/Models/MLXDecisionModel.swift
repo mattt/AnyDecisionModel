@@ -142,8 +142,9 @@ import Foundation
             /// A binary question lists true before false,
             /// as the publisher's code does for a question without criteria.
             ///
-            /// The model directory must have a checkpoint
-            /// that `scripts/convert-sensenova-decision.py` converted.
+            /// The model must be a checkpoint
+            /// that `scripts/convert-sensenova-decision.py` converted,
+            /// such as `mattt/SenseNova-Decision-4B-MLX-8bit`.
             /// The script writes 8-bit weights by default.
             /// It can also write 4-bit weights, which take less memory but change more answers.
             /// The state must be text, or JSON with finite numbers
